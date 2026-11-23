@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+from itertools import permutations
 import os
 import json
 import math
@@ -93,7 +94,7 @@ def capability_registry() -> dict:
             'pit_status': 'UNVERIFIED', 'official_claim_allowed': False}
 
 
-def validate_candidate(goal: str, candidate: dict) -> dict:
+def validate_candidate(goal: str, candidate: dict, *, sealed_sha=None) -> dict:
     """Compile a candidate against immutable host policy and implemented actions."""
     validate(candidate, json.loads(SCHEMA.read_text()))
     baseline = plan_goal(goal)
@@ -122,7 +123,7 @@ def validate_candidate(goal: str, candidate: dict) -> dict:
                     task['dependencies'] != ['discover_' + series.lower()]):
                 raise ValueError('AI proposal DAG adds unimplemented capability or action')
     plan = deepcopy(baseline)
-    for task_id in set(proposed) - set(expected):
+    for task_id in sorted(set(proposed) - set(expected)):
         series = task_id.removeprefix('collect_').upper()
         plan['tasks'].append(_task(task_id, 'DATA_ACQUISITION', 20,
                                    dependencies=proposed[task_id]['dependencies'],
@@ -152,6 +153,15 @@ def validate_candidate(goal: str, candidate: dict) -> dict:
             for task in plan['tasks']):
         raise ValueError('AI proposal requires an unimplemented market capability')
     validate_plan(plan)
+    if sealed_sha and hashlib.sha256(canonical(plan)).hexdigest() != sealed_sha:
+        # Legacy compilers appended up to three acquisition tasks in process
+        # hash order. Only their order may vary, and only to match a sealed SHA.
+        prefix = plan['tasks'][:len(expected)]
+        for ordering in permutations(plan['tasks'][len(expected):]):
+            plan['tasks'] = prefix + list(ordering)
+            if hashlib.sha256(canonical(plan)).hexdigest() == sealed_sha:
+                return plan
+        raise ValueError('Reviewed research plan differs from sealed checksum')
     return plan
 
 
@@ -211,11 +221,24 @@ def request_repair(goal, program_dir, *, approval=None, timeout=30, caller=call_
     if (not approval or (approval.get('status') != 'PREFLIGHT' and
             (approval.get('purpose') != 'PROPOSE_REPAIR' or approval.get('failed_source_sha256') != digest))):
         return {'status': 'APPROVAL_REQUIRED', 'model_calls': 0}
+    if approval.get('provider') == 'OPENAI_RESPONSES':
+        from .process_supervisor import _boot_id, _wall_utc_now
+        from datetime import datetime
+        import time
+        state = json.loads((program_dir / 'state.json').read_bytes())
+        if (state['goal_id'] != plan['goal_id'] or state['goal_boot_id'] != _boot_id()
+                or state['records'].get('restore_kr_analysis', {}).get('status') != 'PENDING'
+                or state['goal_deadline_monotonic'] - time.monotonic() < timeout
+                or (datetime.fromisoformat(state['goal_deadline_utc']) - _wall_utc_now()).total_seconds() < timeout):
+            return {'status': 'BLOCKED_GOAL_DEADLINE_OR_STATE', 'model_calls': 0}
     prompt = canonical({'goal_id': plan['goal_id'], 'goal': goal, 'failed_source_sha256': digest,
                         'source': failed_source.decode(), 'diagnosis': fault['reason'],
                         'target': source.name, 'task': 'Propose a replacement for isolated review'}).decode()
-    return _proposal(plan['goal_id'], prompt, program_dir, schema, 'ai_repair', check,
-                     approval, timeout, caller)
+    result = _proposal(plan['goal_id'], prompt, program_dir, schema, 'ai_repair', check,
+                       approval, timeout, caller)
+    if 'required_scope' in result:
+        result['required_scope']['failed_source_sha256'] = digest
+    return result
 
 
 def _proposal(goal_id, prompt, state_dir, schema, name, check, approval, timeout, caller):
@@ -230,7 +253,10 @@ def _proposal(goal_id, prompt, state_dir, schema, name, check, approval, timeout
             raise ValueError('Unsafe or oversized model output')
         return json.loads(response_path.read_bytes())
     if request_path.exists():
-        request = json.loads(request_path.read_text())
+        try:
+            request = json.loads(request_path.read_text())
+        except (UnicodeError, json.JSONDecodeError):
+            return {'status': 'BLOCKED_UNCERTAIN_MODEL_CALL', 'reason': 'Incomplete reservation'}
         if request['prompt_sha256'] != prompt_sha or request['schema_sha256'] != schema_sha:
             raise ValueError('Model request identity changed')
         if request.get('status') == 'VERIFIED' and response_path.is_file() and response_path.stat().st_size <= 64_000 and \
@@ -277,6 +303,7 @@ def _proposal(goal_id, prompt, state_dir, schema, name, check, approval, timeout
                        project=approval['project'], billing_overrun_accepted=True)
     # The project lock serializes live proposals from this worktree. The
     # durable goal/purpose reservation survives a client or supervisor crash.
+    active = PRIVATE_ROOT / '.model_in_flight.json'
     lock_fd = None
     reserved = False
     try:
@@ -286,6 +313,8 @@ def _proposal(goal_id, prompt, state_dir, schema, name, check, approval, timeout
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return {'status': 'MODEL_BUSY', 'model_calls': 0}
+            if not _try_reserve_request(active, {'request_id': request_id, 'ledger': str(request_path)}):
+                return {'status': 'BLOCKED_UNCERTAIN_MODEL_CALL', 'reason': 'Review outstanding project reservation'}
         if not _try_reserve_request(request_path, request):
             return {'status': 'BLOCKED_UNCERTAIN_MODEL_CALL', 'request_id': request_id}
         reserved = True
@@ -295,6 +324,7 @@ def _proposal(goal_id, prompt, state_dir, schema, name, check, approval, timeout
                 stream.write(output)
                 stream.flush()
                 os.fsync(stream.fileno())
+            active.unlink()
         else:
             completed = caller(prompt, schema, response_path.name, state_dir, timeout=timeout)
             if completed.returncode != 0:

@@ -70,6 +70,12 @@ def _load(path: Path) -> dict:
                 if hashlib.sha256(canonical(original)).hexdigest() != job.get('ai_candidate_sha256'):
                     raise ValueError('Research AI candidate changed')
             job['ai_candidate'] = original
+        if job.get('planning_request'):
+            design_dir = path.parent / 'proposals' / goal_id
+            proof = job['planning_request']
+            if (_sha(design_dir / 'ai_design_request.json') != proof['request_sha256'] or
+                    _sha(design_dir / 'ai_design_response.json') != proof['response_sha256']):
+                raise ValueError('Sealed model design ledger changed')
         if goal_id != job['goal_id'] or job['status'] not in FINAL | ACTIVE:
             raise ValueError('Runtime job identity or state changed')
         if job['approval_status'] != 'APPROVED' and job['status'] in ACTIVE:
@@ -87,13 +93,31 @@ def _load(path: Path) -> dict:
     return queue
 
 
+def proposal_usage(directory):
+    """Report side-effect reservations even for designs that never entered the queue."""
+    counts = {'reserved': 0, 'verified': 0, 'unresolved': 0}
+    for pattern in ('proposals/research_*/ai_design_request.json', 'programs/research_*/ai_repair_request.json'):
+        for ledger in directory.glob(pattern):
+            if ledger.is_symlink() or not ledger.resolve().is_relative_to(directory) or ledger.stat().st_size > 8192:
+                raise ValueError('Invalid proposal ledger')
+            try:
+                record = json.loads(ledger.read_bytes())
+            except (UnicodeError, json.JSONDecodeError):
+                counts['unresolved'] += 1
+                continue
+            if record.get('provider') == 'OPENAI_RESPONSES':
+                counts['reserved'] += 1
+                counts['verified' if record.get('status') == 'VERIFIED' else 'unresolved'] += 1
+    return counts
+
+
 def _save(path: Path, queue: dict) -> None:
     queue['generation'] += 1
     write_state(path, queue)
 
 
 def submit(goal: str, directory: Path, *, approval_required: bool = False,
-           priority: int = 50, ai_candidate: dict | None = None) -> dict:
+           priority: int = 50, ai_candidate: dict | None = None, await_patch_review: bool = False, design_sha=None) -> dict:
     if not 0 <= priority <= 100:
         raise ValueError('Invalid runtime priority')
     directory = _root(directory)
@@ -112,7 +136,12 @@ def submit(goal: str, directory: Path, *, approval_required: bool = False,
             reviewed = validate_candidate(goal, ai_candidate)
             if plan is None or canonical(reviewed) != canonical(plan):
                 raise ValueError('AI candidate has no reviewed executable plan')
+        if await_patch_review and (not plan or 'RESTORE_REVIEWED_KR_ANALYSIS' not in
+                                   plan['goal_contract']['allowed_actions']):
+            raise ValueError('Patch review requires an isolated analysis goal')
         if goal_id in queue['jobs']:
+            if queue['jobs'][goal_id].get('await_patch_review', False) != await_patch_review:
+                raise ValueError('Registered repair policy changed')
             if queue['jobs'][goal_id]['research_goal'] != goal:
                 raise ValueError('Goal ID collision')
             if (queue['jobs'][goal_id].get('ai_candidate') is None) != (ai_candidate is None) or (
@@ -143,17 +172,25 @@ def submit(goal: str, directory: Path, *, approval_required: bool = False,
             'next_action': 'ADD_REVIEWED_SOURCE_AND_ACTION' if plan is None else
                 'REQUEST_APPROVAL' if approval_required else 'RUN_APPROVED_GOAL',
             'approval_status': 'REQUIRED' if approval_required else 'APPROVED',
-            'ai_candidate': ai_candidate,
+            'await_patch_review': await_patch_review, 'ai_candidate': ai_candidate,
             'ai_candidate_sha256': hashlib.sha256(canonical(ai_candidate)).hexdigest()
                 if ai_candidate is not None else None,
             'model_calls': 0, 'network_requests_reserved': 0}
         queue['jobs'][goal_id] = job
+        if design_sha:
+            _attach_design(queue, goal_id, directory / 'proposals' / goal_id)
+            if job.get('planning_request', {}).get('response_sha256') != design_sha:
+                raise ValueError('Missing verified model design')
         queue['events'].append({'at_utc': now(), 'goal_id': goal_id, 'event': status})
         _save(path, queue)
         return job
 
 
 def _sync_tasks(job: dict, program: dict) -> None:
+    if ('restore_kr_analysis' in job['tasks'] and 'restore_kr_analysis' not in program['records']
+            and any(r.get('status') == 'ROLLED_BACK' and r.get('cause') == 'CODE_ERROR'
+                    for r in program['replanning_history'])):
+        job['tasks'].pop('restore_kr_analysis')
     for task in program['tasks']:
         task_id = task['task_id']
         if task_id not in job['tasks']:
@@ -200,6 +237,22 @@ def run(directory: Path, *, max_jobs: int = 3, max_seconds: int = 300,
         queue = _load(path)
         from .problem_solver import solve_recovery
         for candidate in queue['jobs'].values():
+            if candidate.get('next_action') == 'AWAIT_KR_PATCH_REVIEW':
+                program_dir = directory / 'programs' / candidate['goal_id']
+                saved = json.loads((program_dir / 'state.json').read_bytes())
+                from .process_supervisor import _boot_id
+                expired = (saved['goal_boot_id'] != _boot_id()
+                           or time.monotonic() >= saved['goal_deadline_monotonic']
+                           or datetime.now(timezone.utc) >= datetime.fromisoformat(saved['goal_deadline_utc']))
+                if expired:
+                    candidate.update(status='BLOCKED_EVIDENCE', next_action=(
+                        'GOAL_BOOT_CHANGED_REVIEW' if saved['goal_boot_id'] != _boot_id() else
+                        'GOAL_DEADLINE_EXHAUSTED'))
+                    _save(path, queue)
+                elif (program_dir / 'kr_patch_approval.json').is_file():
+                    candidate.update(status='READY', next_action='VALIDATE_REVIEWED_KR_PATCH')
+                    _save(path, queue)
+                continue
             if (candidate['status'] not in {'BLOCKED_EVIDENCE', 'BLOCKED_ENV'} or
                     candidate['approval_status'] != 'APPROVED' or
                     candidate['attempt_count'] >= candidate['retry_policy']['max_launches']):
@@ -209,7 +262,7 @@ def run(directory: Path, *, max_jobs: int = 3, max_seconds: int = 300,
                 saved = json.loads((program_dir / 'state.json').read_text())
                 proposed = candidate.get('ai_candidate')
                 plan = (plan_goal(candidate['research_goal']) if proposed is None else
-                        validate_candidate(candidate['research_goal'], proposed))
+                        validate_candidate(candidate['research_goal'], proposed, sealed_sha=candidate['plan_sha256']))
                 evidence = solve_recovery(plan, saved, program_dir)
             except (OSError, ValueError, KeyError) as exc:
                 candidate['last_error'] = 'RECOVERY_DIAGNOSIS_' + type(exc).__name__
@@ -286,17 +339,19 @@ def run(directory: Path, *, max_jobs: int = 3, max_seconds: int = 300,
             from .process_supervisor import run_research_program
             try:
                 current_plan = (plan_goal(job['research_goal']) if job.get('ai_candidate') is None
-                                else validate_candidate(job['research_goal'], job['ai_candidate']))
+                                else validate_candidate(job['research_goal'], job['ai_candidate'], sealed_sha=job['plan_sha256']))
                 if hashlib.sha256(canonical(current_plan)).hexdigest() != job['plan_sha256']:
                     raise ValueError('Reviewed research plan changed after queue submission')
                 if job.get('ai_candidate') is not None:
                     if (hashlib.sha256(canonical(job['ai_candidate'])).hexdigest() !=
                             job.get('ai_candidate_sha256') or
-                            canonical(validate_candidate(job['research_goal'], job['ai_candidate'])) !=
+                            canonical(validate_candidate(job['research_goal'], job['ai_candidate'], sealed_sha=job['plan_sha256'])) !=
                             canonical(current_plan)):
                         raise ValueError('AI candidate changed after queue submission')
                 program_dir = directory / 'programs' / job['goal_id']
                 result = run_research_program(job['research_goal'], program_dir=program_dir,
+                    await_patch_review=job.get('await_patch_review', False),
+                    sealed_plan_sha=job['plan_sha256'],
                     max_seconds=min(job['resource_budget']['max_seconds'],
                                     max(10, int(max_seconds - (time.monotonic() - started)))),
                     ai_candidate=job.get('ai_candidate'), rollback_only=rollback_only)
@@ -320,6 +375,8 @@ def run(directory: Path, *, max_jobs: int = 3, max_seconds: int = 300,
                 job['output'] = str(program_dir / 'research_report.json')
                 job['output_sha256'] = _sha(Path(job['output']))
                 job['next_action'] = result.get('next_action')
+                if result.get('next_action') == 'AWAIT_KR_PATCH_REVIEW':
+                    job['status'] = 'APPROVAL_REQUIRED'
                 job['last_error'] = None if job['status'] in {'VERIFIED',
                     'COMPLETED_EXPLORATORY'} else status
             except Exception as exc:
@@ -335,7 +392,7 @@ def run(directory: Path, *, max_jobs: int = 3, max_seconds: int = 300,
         return {'processed': processed, 'statuses': {key: value['status']
                 for key, value in queue['jobs'].items()},
                 'network_requests_reserved': queue['network_requests_reserved'],
-                'model_calls': queue['model_calls']}
+                'model_calls': queue['model_calls'], 'proposal_calls': proposal_usage(directory)}
 
 
 def reconcile_calendar(directory: Path) -> dict:
@@ -456,18 +513,16 @@ def plan_with_model(goal, directory, *, approval=None, caller=None):
     candidate = design['executable_candidate']
     if candidate is None:
         from .source_discovery import capability_review
-        review = capability_review(design['required_data'], design['methods'])
+        review = capability_review(design['required_data'], design['methods'], design['source_candidates'])
+        review_path = design_dir / 'source_review.json'
+        with locked_state(design_dir):
+            if not review_path.exists():
+                write_state(review_path, dict(review, goal_id=goal_id, response_sha256=result['response_sha256']))
         return {'goal_id': goal_id, 'status': 'BLOCKED_MISSING_CAPABILITIES',
                 'response_sha256': result['response_sha256'],
                 'required': design['missing_capabilities'],
                 'discovery': review}
-    job = submit(goal, directory, ai_candidate=candidate)
-    # Planning has its own permit and ledger outside the execution budget.
-    # Attach it even after a crash between enqueue and the following save.
-    with locked_state(directory) as path:
-        queue = _load(path)
-        _attach_design(queue, goal_id, design_dir)
-        _save(path, queue)
+    job = submit(goal, directory, ai_candidate=candidate, design_sha=result['response_sha256'])
     return {'goal_id': job['goal_id'], 'status': job['status'],
             'response_sha256': result['response_sha256']}
 
@@ -483,6 +538,7 @@ def main() -> int:
     parser.add_argument('--max-jobs', type=int, default=3)
     parser.add_argument('--max-seconds', type=int, default=300)
     parser.add_argument('--startup-delay', type=int, default=0)
+    parser.add_argument('--await-patch-review', action='store_true')
     parser.add_argument('--model-approval', type=Path)
     args = parser.parse_args()
     if args.action in {'propose-plan', 'propose-repair'}:
@@ -507,7 +563,8 @@ def main() -> int:
         if not args.goal:
             parser.error('submit requires --goal')
         item = submit(args.goal, args.queue_dir,
-                      approval_required=args.approval_required, priority=args.priority)
+                      approval_required=args.approval_required, priority=args.priority,
+                      await_patch_review=args.await_patch_review)
         print(json.dumps({'goal_id': item['goal_id'], 'status': item['status']}))
     elif args.action == 'run':
         print(json.dumps(run(args.queue_dir, max_jobs=args.max_jobs,
@@ -528,7 +585,7 @@ def main() -> int:
             raise ValueError('Invalid runtime status snapshot')
         print(json.dumps({'generation': queue['generation'],
             'statuses': {key: value['status'] for key, value in queue['jobs'].items()},
-            'events': queue['events'][-10:]}))
+            'events': queue['events'][-10:], 'proposal_calls': proposal_usage(directory)}))
     elif args.action == 'reconcile-calendar':
         print(json.dumps(reconcile_calendar(args.queue_dir)))
     else:

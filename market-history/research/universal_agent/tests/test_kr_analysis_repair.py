@@ -116,3 +116,25 @@ class AnalysisRepairTests(unittest.TestCase):
             self.assertEqual(state['tasks'], state['plan']['tasks'])
             self.assertEqual((program/'kr_analysis_copy.py').read_text(), broken)
             self.assertEqual(state['replanning_history'][-1]['status'], 'ROLLED_BACK')
+
+    def test_failure_after_promotion_restores_copy_and_initial_dag(self):
+        from universal_agent import kr_analysis_repair
+        with tempfile.TemporaryDirectory(dir=PRIVATE_ROOT) as tmp:
+            q = Path(tmp)
+            job = submit('한국 급락 변동성 격리 복구 승격 이후 재검증', q)
+            program = q/'programs'/job['goal_id']
+            program.mkdir(parents=True)
+            broken = reviewed_script().replace('returns[day_index-21:day_index-1]',
+                                               'returns[day_index-20:day_index]')
+            (program/'kr_analysis_copy.py').write_text(broken)
+            execute = kr_analysis_repair.run
+            def fail_resumed(directory, deadline, **kwargs):
+                if not kwargs.get('repair') and (directory/'kr_repair_validated.json').exists():
+                    raise ValueError('Independent follow-up verification failed')
+                return execute(directory, deadline, **kwargs)
+            with patch.object(kr_analysis_repair, 'run', fail_resumed):
+                self.assertEqual(run(q)['statuses'][job['goal_id']], 'BLOCKED_EVIDENCE')
+            state = json.loads((program/'state.json').read_bytes())
+            self.assertEqual(state['tasks'], state['plan']['tasks'])
+            self.assertEqual(state['replanning_history'][-1]['status'], 'ROLLED_BACK')
+            self.assertEqual((program/'kr_analysis_copy.py').read_text(), broken)

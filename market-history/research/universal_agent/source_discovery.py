@@ -40,10 +40,37 @@ def korean_requirements():
     return [discover(name) for name in CATALOG if name != 'KOREAN_MACRO']
 
 
-def capability_review(requirements, methods):
+PRODUCTS = {
+    'KRX': ('https://openapi.krx.co.kr/contents/OPP/INFO/OPPINFO002.jsp',
+            'SERVICE_KEY_AND_PRODUCT_AUTHORIZATION', 'UNVERIFIED'),
+    'FSC_INDEX': ('https://www.data.go.kr/data/15094807/openapi.do',
+                  'SERVICE_KEY_AND_REUSE_RESTRICTIONS', 'FROM_2020'),
+    'ECOS': ('https://ecos.bok.or.kr/api/', 'SERIES_AND_KEY_REVIEW', 'SERIES_SPECIFIC'),
+    'FRED_ALFRED': ('https://fred.stlouisfed.org/docs/api/fred/realtime_period.html',
+                    'VINTAGE_AND_SERIES_TERMS_REVIEW', 'SERIES_SPECIFIC'),
+    'US_TREASURY': ('https://home.treasury.gov/policy-issues/financing-the-government/interest-rate-statistics',
+                    'REVIEWED_PUBLIC_ARCHIVES', 'REGISTRY_ARCHIVE_YEARS'),
+    'NYFED_REFERENCE_RATES': ('https://www.newyorkfed.org/markets/reference-rates/additional-information-about-reference-rates',
+                              'REVIEWED_PUBLIC_SOFR', 'SERIES_SPECIFIC'),
+}
+
+
+def capability_review(requirements, methods, suggested_sources=()):
     sources = [discover(name) for name in requirements]
+    names = {s['source'] for s in sources if s.get('source')}
+    if any(name in ('KOSPI', 'KOSDAQ') for name in requirements):
+        names.add('FSC_INDEX')
+    names.update(suggested_sources)
+    candidates = []
+    for name in sorted(names):
+        product = PRODUCTS.get(name)
+        candidates.append({'name':name, 'documentation':product[0] if product else None,
+                           'access_condition':product[1] if product else 'IDENTIFY_OFFICIAL_PRODUCT',
+                           'coverage':product[2] if product else 'UNVERIFIED',
+                           'approved_series':[s['requirement'] for s in sources if s.get('source') == name
+                                              and s['status'] == 'REVIEWED_ADAPTER']})
     return {'required_data': requirements, 'required_methods': methods, 'sources': sources,
-            'execution_authorized': False,
+            'candidate_products': candidates, 'execution_authorized': False,
             'next_action': 'REVIEW_OFFICIAL_PRODUCT_TERMS_ACCESS_AND_ADAPTER',
             'resume_condition': 'Host registers missing capabilities and validates the original goal'}
 

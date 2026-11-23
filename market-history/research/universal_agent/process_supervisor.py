@@ -197,7 +197,8 @@ def _program_result(state: dict, program_dir: Path) -> dict:
 def run_research_program(goal: str, program_dir: Path | None = None,
                          *, max_tasks: int = 12, max_seconds: int = 300,
                          test_analysis_delay: int = 0, rollback_only: bool = False,
-                         ai_candidate: dict | None = None) -> dict:
+                         ai_candidate: dict | None = None, await_patch_review: bool = False,
+                         sealed_plan_sha=None) -> dict:
     """Sequentially run reviewed DAG tasks through existing Research Job Supervisor."""
     from .isolated_codex import PRIVATE_ROOT as JOB_ROOT
     from .research_planner import plan_goal, validate_plan, dates_for, UnsupportedGoal
@@ -207,7 +208,7 @@ def run_research_program(goal: str, program_dir: Path | None = None,
             not 0 <= test_analysis_delay <= 3):
         raise ValueError('Program budget exceeded')
     try:
-        plan = plan_goal(goal) if ai_candidate is None else validate_candidate(goal, ai_candidate)
+        plan = plan_goal(goal) if ai_candidate is None else validate_candidate(goal, ai_candidate, sealed_sha=sealed_plan_sha)
     except UnsupportedGoal as exc:
         goal_id = 'research_' + hashlib.sha256(goal.encode()).hexdigest()[:12]
         unsupported_dir = program_dir or JOB_ROOT / 'programs' / goal_id
@@ -247,7 +248,7 @@ def run_research_program(goal: str, program_dir: Path | None = None,
             write_state(unsupported_dir / 'research_report.json', state)
             return state
     if ai_candidate is not None:
-        reviewed = validate_candidate(goal, ai_candidate)
+        reviewed = validate_candidate(goal, ai_candidate, sealed_sha=sealed_plan_sha)
         if canonical(reviewed) != canonical(plan):
             raise ValueError('AI candidate plan changed before execution')
     program_dir = program_dir or JOB_ROOT / 'programs' / plan['goal_id']
@@ -255,6 +256,9 @@ def run_research_program(goal: str, program_dir: Path | None = None,
         raise ValueError('Program path outside private research root')
     program_dir = program_dir.resolve()
     with locked_state(program_dir) as checkpoint:
+        if ai_candidate is not None and sealed_plan_sha is None and checkpoint.exists():
+            previous_sha = json.loads(checkpoint.read_bytes())['plan_sha256']
+            plan = validate_candidate(goal, ai_candidate, sealed_sha=previous_sha)
         if ai_candidate is not None:
             candidate_path = program_dir / 'ai_program_candidate.json'
             if candidate_path.is_symlink():
@@ -335,6 +339,11 @@ def run_research_program(goal: str, program_dir: Path | None = None,
                 return 0.0
             return min((goal_deadline - _wall_utc_now()).total_seconds(),
                        state['goal_deadline_monotonic'] - time.monotonic())
+        if (program_dir / 'kr_rollback_pending.json').exists():
+            from .kr_analysis_repair import rollback_promoted
+            if rollback_promoted(program_dir, state, plan):
+                write_state(checkpoint, state)
+                (program_dir / 'kr_rollback_pending.json').unlink()
         for saved_task in state['tasks']:
             saved_record = state['records'][saved_task['task_id']]
             if saved_record.get('task_key') and saved_record['task_key'] != \
@@ -488,6 +497,12 @@ def run_research_program(goal: str, program_dir: Path | None = None,
             task = ready[0]
             task_id = task['task_id']
             record = state['records'][task_id]
+            if (task_id == 'restore_kr_analysis' and await_patch_review
+                    and not (program_dir / 'kr_patch_approval.json').is_file()):
+                state['next_action'] = 'AWAIT_KR_PATCH_REVIEW'
+                break
+            if state.get('next_action') == 'AWAIT_KR_PATCH_REVIEW':
+                state['next_action'] = 'VERIFY_OR_RESUME'
             if remaining_goal_seconds() <= 1:
                 state['status'] = 'RESEARCH_BLOCKED'
                 state['next_action'] = 'GOAL_DEADLINE_INSUFFICIENT_FOR_TASK'
@@ -622,6 +637,16 @@ def run_research_program(goal: str, program_dir: Path | None = None,
                         record.clear()
                         record.update(status='PENDING', attempts=0)
                         validate_plan(dict(plan, tasks=state['tasks']))
+                    elif isolated and state['records'].get('restore_kr_analysis', {}).get('status') == 'VERIFIED':
+                        from .kr_analysis_repair import rollback_promoted
+                        journal = program_dir / 'kr_rollback_pending.json'
+                        receipt = program_dir / 'kr_repair_validated.json'
+                        write_state(journal, {'goal_contract_sha256': state['goal_contract_sha256'],
+                            'receipt_sha256': hashlib.sha256(receipt.read_bytes()).hexdigest(),
+                            'reason': type(exc).__name__})
+                        rollback_promoted(program_dir, state, plan)
+                        write_state(checkpoint, state)
+                        journal.unlink()
                 else:
                     path = program_dir / 'kr_crash_result.json'
                     write_state(path, {'result': result,
@@ -677,7 +702,8 @@ def run_research_program(goal: str, program_dir: Path | None = None,
                 if hashlib.sha256(evidence.read_bytes()).hexdigest() != state['replanning_history'][-1]['error_sha256']:
                     raise ValueError('Korean repair evidence changed')
                 try:
-                    result = run(program_dir, task_deadline, repair=True)
+                    result = run(program_dir, task_deadline, repair=True,
+                                 require_review=await_patch_review)
                 except (ValueError, OSError, RuntimeError, KeyError) as exc:
                     result = {'status': 'SAFE_BLOCKED', 'reason': type(exc).__name__}
                 revision = state['replanning_history'][-1]
@@ -782,7 +808,7 @@ def run_research_program(goal: str, program_dir: Path | None = None,
                                     else 'GOAL_DEADLINE_EXHAUSTED')
         elif state.get('next_action') not in {
                 'GOAL_DEADLINE_INSUFFICIENT_FOR_TASK',
-                'REVIEW_FAILED_API_RECOVERY_EVIDENCE'}:
+                'REVIEW_FAILED_API_RECOVERY_EVIDENCE', 'AWAIT_KR_PATCH_REVIEW'}:
             state['next_action'] = 'VERIFY_OR_RESUME'
         write_state(checkpoint, state)
         if (state['status'] == 'RESEARCH_BLOCKED' and

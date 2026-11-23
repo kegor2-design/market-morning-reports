@@ -36,7 +36,7 @@ def _check_analysis(source):
                 raise RuntimeError('Unapproved analysis file access')
 
 
-def _candidate(directory, failed, fault):
+def _candidate(directory, failed, fault, require_review):
     review = directory / 'kr_patch_approval.json'
     if review.is_symlink():
         raise ValueError('Unsafe patch review')
@@ -71,6 +71,9 @@ def _candidate(directory, failed, fault):
             raise ValueError('Patch review digest changed')
         return replacement, origin
 
+    if require_review:
+        raise ValueError('Candidate requires a separate patch review')
+
     # Correct a one-session look-ahead in the prior-volatility slice without
     # replacing unrelated researcher edits. Output still needs both oracles.
     leaked = 'returns[day_index-20:day_index]'
@@ -84,7 +87,7 @@ def _matches(path, expected):
             and canonical(json.loads(path.read_bytes())) == canonical(expected))
 
 
-def run(directory, deadline, *, repair=False):
+def run(directory, deadline, *, repair=False, require_review=False):
     source = directory / 'kr_analysis_copy.py'
     trusted = reviewed_script()
     if source.is_symlink() or (source.exists() and source.stat().st_size > 20000):
@@ -118,7 +121,7 @@ def run(directory, deadline, *, repair=False):
             failed = backup.read_bytes()
             if _hash(failed) != fault['source_sha256']:
                 raise ValueError('Failed source checkpoint changed')
-            candidate, origin = _candidate(directory, failed.decode(), fault)
+            candidate, origin = _candidate(directory, failed.decode(), fault, require_review)
             receipt = directory / 'kr_repair_validated.json'
             if receipt.is_symlink():
                 raise ValueError('Unsafe repair receipt')
@@ -173,7 +176,9 @@ def run(directory, deadline, *, repair=False):
                 raise RuntimeError('Isolated analysis failed outside reviewed repair scope')
         except (SyntaxError, UnicodeError, ValueError) as exc:
             reason = type(exc).__name__
-        write_state(directory / 'kr_analysis_error.json', {
+        error_file = ('kr_analysis_error_after_repair.json' if (directory / 'kr_repair_validated.json').exists()
+                      else 'kr_analysis_error.json')
+        write_state(directory / error_file, {
             'problem_type': 'CODE_ERROR', 'reason': reason,
             'failure_class': ('RESULT_MISMATCH' if reason.startswith('Analysis result differs') else
                               reason.split(':', 1)[0]),
@@ -182,3 +187,39 @@ def run(directory, deadline, *, repair=False):
                 and not result.is_symlink() and result.stat().st_size < 100000 else None, 'source_sha256': _hash(original),
             'reviewed_source_sha256': _hash(trusted.encode()), 'data_hashes': expected['source_sha256']})
         raise ValueError('Isolated analysis failed verification')
+
+def rollback_promoted(directory, state, plan):
+    """Replay only the sealed Korean repair rollback, before checking active task artifacts."""
+    from copy import deepcopy
+    journal = directory / 'kr_rollback_pending.json'
+    if not journal.exists():
+        return False
+    if journal.is_symlink() or 'RESTORE_REVIEWED_KR_ANALYSIS' not in plan['goal_contract']['allowed_actions']:
+        raise ValueError('Unexpected repair rollback')
+    entry = json.loads(journal.read_bytes())
+    revision = state['replanning_history'][-1]
+    if entry['goal_contract_sha256'] != state['goal_contract_sha256'] or revision['cause'] != 'CODE_ERROR':
+        raise ValueError('Repair rollback identity changed')
+    backup = directory / 'kr_failed_source.py'
+    current = directory / 'kr_analysis_copy.py'
+    receipt = directory / 'kr_repair_validated.json'
+    if any(p.is_symlink() for p in (backup, current, receipt)):
+        raise ValueError('Unsafe repair rollback path')
+    proof = json.loads(receipt.read_bytes())
+    failed = backup.read_bytes()
+    if (_hash(receipt.read_bytes()) != entry['receipt_sha256'] or _hash(failed) != proof['before_sha256']
+            or _hash(current.read_bytes()) not in (proof['before_sha256'], proof['after_sha256'])):
+        raise ValueError('Repair rollback evidence differs')
+    if current.read_bytes() != failed:
+        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as stream:
+            stream.write(failed)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(stream.name, current)
+    state['tasks'] = deepcopy(plan['tasks'])
+    state['records']['analyze_kr_crashes'] = revision['original_record']
+    retired = state['records'].pop('restore_kr_analysis', None)
+    if retired is not None:
+        revision['retired_repair'] = retired
+    revision.update(status='ROLLED_BACK', rollback_reason=entry['reason'])
+    return True
