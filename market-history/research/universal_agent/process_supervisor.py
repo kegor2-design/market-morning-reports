@@ -198,7 +198,7 @@ def run_research_program(goal: str, program_dir: Path | None = None,
                          *, max_tasks: int = 12, max_seconds: int = 300,
                          test_analysis_delay: int = 0, rollback_only: bool = False,
                          ai_candidate: dict | None = None, await_patch_review: bool = False,
-                         sealed_plan_sha=None) -> dict:
+                         sealed_plan_sha=None, planning_deadline=None) -> dict:
     """Sequentially run reviewed DAG tasks through existing Research Job Supervisor."""
     from .isolated_codex import PRIVATE_ROOT as JOB_ROOT
     from .research_planner import plan_goal, validate_plan, dates_for, UnsupportedGoal
@@ -316,6 +316,14 @@ def run_research_program(goal: str, program_dir: Path | None = None,
             state['goal_deadline_utc'] = (datetime.fromisoformat(state['started_at_utc']) +
                                            timedelta(seconds=max_seconds)).isoformat()
             write_state(checkpoint, state)
+        if planning_deadline:
+            # A design reservation starts the end-to-end budget, including any
+            # delay between proposal validation and the first queue launch.
+            state['goal_deadline_utc'] = min(datetime.fromisoformat(state['goal_deadline_utc']),
+                                             datetime.fromisoformat(planning_deadline['utc'])).isoformat()
+            state['goal_deadline_monotonic'] = min(state['goal_deadline_monotonic'],
+                                                   planning_deadline['monotonic'])
+            state['goal_boot_id'] = planning_deadline['boot_id']
         goal_deadline = datetime.fromisoformat(state['goal_deadline_utc'])
         if (goal_deadline.tzinfo is None or
                 type(state.get('goal_budget_seconds')) is not int or

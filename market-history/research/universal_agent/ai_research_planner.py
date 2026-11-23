@@ -14,6 +14,8 @@ import json
 import math
 import subprocess
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+import time
 from pathlib import Path
 
 from jsonschema import ValidationError, validate
@@ -223,8 +225,6 @@ def request_repair(goal, program_dir, *, approval=None, timeout=30, caller=call_
         return {'status': 'APPROVAL_REQUIRED', 'model_calls': 0}
     if approval.get('provider') == 'OPENAI_RESPONSES':
         from .process_supervisor import _boot_id, _wall_utc_now
-        from datetime import datetime
-        import time
         state = json.loads((program_dir / 'state.json').read_bytes())
         if (state['goal_id'] != plan['goal_id'] or state['goal_boot_id'] != _boot_id()
                 or state['records'].get('restore_kr_analysis', {}).get('status') != 'PENDING'
@@ -301,6 +301,11 @@ def _proposal(goal_id, prompt, state_dir, schema, name, check, approval, timeout
     if live:
         request.update(scope=scope, approval_sha256=hashlib.sha256(canonical(approval)).hexdigest(),
                        project=approval['project'], billing_overrun_accepted=True)
+        if name == 'ai_design':
+            from .process_supervisor import _boot_id
+            request['program_deadline'] = {
+                'boot_id': _boot_id(), 'monotonic': time.monotonic() + 300,
+                'utc': (datetime.now(timezone.utc) + timedelta(seconds=300)).isoformat()}
     # The project lock serializes live proposals from this worktree. The
     # durable goal/purpose reservation survives a client or supervisor crash.
     active = PRIVATE_ROOT / '.model_in_flight.json'

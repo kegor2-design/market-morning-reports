@@ -76,6 +76,9 @@ def _load(path: Path) -> dict:
             if (_sha(design_dir / 'ai_design_request.json') != proof['request_sha256'] or
                     _sha(design_dir / 'ai_design_response.json') != proof['response_sha256']):
                 raise ValueError('Sealed model design ledger changed')
+            request = json.loads((design_dir / 'ai_design_request.json').read_bytes())
+            if proof.get('program_deadline') != request.get('program_deadline'):
+                raise ValueError('Model design deadline changed')
         if goal_id != job['goal_id'] or job['status'] not in FINAL | ACTIVE:
             raise ValueError('Runtime job identity or state changed')
         if job['approval_status'] != 'APPROVED' and job['status'] in ACTIVE:
@@ -352,6 +355,7 @@ def run(directory: Path, *, max_jobs: int = 3, max_seconds: int = 300,
                 result = run_research_program(job['research_goal'], program_dir=program_dir,
                     await_patch_review=job.get('await_patch_review', False),
                     sealed_plan_sha=job['plan_sha256'],
+                    planning_deadline=job.get('planning_request', {}).get('program_deadline'),
                     max_seconds=min(job['resource_budget']['max_seconds'],
                                     max(10, int(max_seconds - (time.monotonic() - started)))),
                     ai_candidate=job.get('ai_candidate'), rollback_only=rollback_only)
@@ -482,6 +486,8 @@ def _attach_design(queue, goal_id, directory):
     evidence = {'request_id': request['request_id'], 'request_sha256': _sha(ledger),
                 'response_sha256': request['response_sha256'],
                 'provider': request['provider'], 'usage': request.get('usage')}
+    if request.get('program_deadline'):
+        evidence['program_deadline'] = request['program_deadline']
     if job.get('planning_request') == evidence:
         return False
     if job.get('planning_request'):

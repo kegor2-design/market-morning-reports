@@ -53,6 +53,13 @@ class ModelDesignTests(unittest.TestCase):
                         self.assertEqual(result['status'], 'PENDING' if supported else 'BLOCKED_MISSING_CAPABILITIES')
                     exchange.assert_called_once()
                     self.assertEqual((queue/'state.json').exists(), supported)
+                    if supported:
+                        from universal_agent.research_runtime import run
+                        with patch('universal_agent.process_supervisor._boot_id', return_value='different-boot'):
+                            self.assertEqual(run(queue)['statuses'][goal_id], 'BLOCKED_EVIDENCE')
+                        saved = json.loads((queue/'programs'/goal_id/'state.json').read_bytes())
+                        self.assertEqual(saved['next_action'], 'GOAL_BOOT_CHANGED_REVIEW')
+                        self.assertEqual(saved['selection_history'], [])
 
     def test_reviewed_repair_proposal_resumes_same_goal(self):
         from universal_agent.ai_research_planner import request_repair
