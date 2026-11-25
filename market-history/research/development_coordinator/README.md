@@ -1,110 +1,137 @@
 # Development Coordinator Phase 1
 
-Use a GitHub Issue as the work specification, Codex as the implementer, and
-ChatGPT as the reviewer. Tests and review messages refer to a specific Git
-commit. The operator starts Codex and posts messages in Phase 1.
+The coordinator takes a local Issue snapshot, hands it to the local Codex CLI,
+runs an operator-selected test, and records a review decision for a Git commit.
+`READY_FOR_PR` is a local review result. Publishing requires a separate action.
 
-## Local verification
+## Local workflow
 
-From the repository root, with Python 3.10+ and Git installed:
+Use Linux, Python 3.10+, Git and a trusted copy of `coordinator.py`. Dispatch
+also requires a compatible local Codex CLI (options checked with 0.171.0)
+and an existing ChatGPT login. The operator supplies an Issue JSON file with
+`url`, `state`, `title` and `body`. The URL must identify an Issue in
+`kegor2-design/market-morning-reports` and the snapshot state must be `OPEN`.
+The operator is responsible for the snapshot's provenance and currency.
 
-```bash
-python -m unittest discover -s market-history/research/development_coordinator -v
-```
-
-The integration test uses an isolated Git repository and an Issue JSON fixture.
-It checks a failing candidate, a revision request, stale evidence rejection,
-and a corrected candidate that can proceed to draft PR.
-
-## Run a connected pilot
-
-Use an authenticated GitHub identity with Issues, Contents, and Pull Requests
-write access to the target repository. Configure a ChatGPT-authenticated
-Codex Cloud environment for this repository. Check the connection with
-`codex cloud list --env "$cloud_env" --limit 1 --json`. An HTTP 401 or missing
-environment blocks dispatch. The CLI's local login status alone does not
-verify access to Codex Cloud. Confirm plan-based usage before submitting
-the task and keep the pilot outside production environments.
-
-Prepare a small research-only Issue with explicit acceptance criteria.
-Use a fresh worktree based on the research branch containing the coordinator.
-Set `base_branch` to that branch and `issue_number` to the actual Issue number.
+Start in the approved linked worktree on a clean `research/...` branch. Set
+`cli` to the absolute path of the trusted coordinator and `issue` to the
+snapshot. Keep the same `base` for review throughout the pilot. Inspect the
+packet before dispatching it.
 
 ```bash
-set -e
-git fetch origin "$base_branch"
-base=$(git rev-parse FETCH_HEAD)
-branch="research/coordinator-issue-$issue_number"
-git worktree add -b "$branch" "../coordinator-issue-$issue_number" "$base"
-cd "../coordinator-issue-$issue_number"
+worktree=$(git rev-parse --show-toplevel)
+branch=$(git branch --show-current)
+base=$(git rev-parse HEAD)
 scratch=$(mktemp -d)
-cli=market-history/research/development_coordinator/coordinator.py
-gh issue view "$issue_number" --json url,state,title,body > "$scratch/issue.json"
-issue_url=$(python -c 'import json,sys; print(json.load(sys.stdin)["url"])' < "$scratch/issue.json")
-python "$cli" packet "$scratch/issue.json" "$branch" "$base" > "$scratch/task.md"
-git push -u origin "$branch"
+issue_url=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["url"])' "$issue")
+python3 "$cli" packet "$issue" "$branch" "$base" > "$scratch/task.md"
+python3 "$cli" exec "$issue" "$branch" "$base" --worktree "$worktree" --timeout 900
 ```
 
-Inspect the task packet before sending it. The coordinator treats the Issue
-as text and accepts the test command only from the operator's local command line.
-Use a Cloud environment without production secrets or access to private
-checkpoints. Start the task only after confirming the connection and usage path.
+The explicit worktree path is the operator's dispatch approval. The coordinator
+checks it against Git's current root and linked-worktree registration, checks
+the branch and starting SHA, and verifies the login with `codex login status`.
+It sends Issue text to `codex exec` on stdin. The argument array fixes the
+working directory, workspace-write sandbox and approval policy. The child gets
+only HOME, PATH, CODEX_HOME and LANG when set. The invocation disables extra
+writable roots, temporary-directory writes by model commands, command network
+access, hooks, apps and plugins. A project-local Codex config blocks dispatch.
+The Codex client itself uses the ChatGPT service during a live task.
+
+Inspect the diff and test code after dispatch, including partial edits after a
+timeout or error. When the operator has committed a candidate, run its
+acceptance test from the intended working directory. The coordinator expects a
+clean commit descended from the original base at review time. The example
+command exercises the coordinator's own regression suite. Select a command
+that checks the actual Issue's acceptance criteria.
 
 ```bash
-codex cloud exec --env "$cloud_env" --branch "$branch" "$(cat "$scratch/task.md")"
-codex cloud status "$task_id"
-codex cloud diff "$task_id"
+python3 "$cli" test --timeout 300 "$branch" "$scratch/attempt1.json" -- \
+  python3 -m unittest discover -s market-history/research/development_coordinator -v
 ```
 
-Set `task_id` from the dispatch response. Keep the ID, terminal status, and
-reviewed diff as dispatch evidence. Confirm the task worked from the pinned
-base before applying it. From the pilot worktree, run
-`codex cloud apply "$task_id"` after inspecting the diff, then stage only the
-reviewed paths and commit them. Review any candidate test code before running it.
+Review the diff between the base and the tested candidate. Supply an explicit
+decision and substantive findings. After a failed test the operator can still
+request a revision using the recorded failure.
 
 ```bash
-python "$cli" test "$branch" "$scratch/attempt1.json" -- \
-  python -m unittest discover -s market-history/research/development_coordinator -v
+python3 "$cli" review "$issue_url" "$branch" "$base" "$scratch/attempt1.json" \
+  revise "$review_findings"
 ```
 
-Select the acceptance command that covers the Issue. The example runs the
-coordinator's own test suite. If a test fails, its exit status is nonzero
-and the evidence file retains the candidate SHA and test exit code.
-Run the review separately so a failed test does not skip the revision request.
+For another implementation pass, dispatch from the clean revision starting SHA
+and include the review findings in the local task specification. Keep the
+original base for the final review. Retest with a new receipt filename after
+the operator prepares the corrected candidate. An infrastructure failure can
+also be retried on the same commit.
 
 ```bash
-python "$cli" review "$issue_url" "$branch" "$base" "$scratch/attempt1.json" \
-  revise "$review_findings" > "$scratch/revision.md"
-gh issue comment "$issue_number" --body-file "$scratch/revision.md"
+python3 "$cli" test "$branch" "$scratch/attempt2.json" -- \
+  python3 -m unittest discover -s market-history/research/development_coordinator -v
+python3 "$cli" review "$issue_url" "$branch" "$base" "$scratch/attempt2.json" \
+  accept "$review_summary"
 ```
 
-Hand the Issue comment to the same Codex task if follow-up is available.
-If you start a new task, push the reviewed candidate first and record the new
-task ID. Commit the fix, then repeat the test using a fresh evidence filename
-such as `attempt2.json`. After reviewing the exact final diff, publish a draft PR.
+## Evidence and decisions
+
+- Each worktree stores coordinator records under its own Git directory in
+  `development-coordinator/`. Use `git rev-parse --absolute-git-dir` to find
+  it. A per-worktree lock serializes test, dispatch and review. A competing
+  command exits with an error.
+- A test invalidates prior evidence before launch. The record contains a run
+  ID, argv, cwd, branch, Git HEAD and porcelain status before and after,
+  Unix start/end times, elapsed seconds, timeout, outcome, exit code and the
+  last 8 KiB of combined output. The full test output goes to stdout. Launch
+  failure has a null exit code. A timeout kills the process group and records
+  the timeout separately from an ordinary nonzero or signal exit.
+- Use a fresh external receipt path for each attempt. Dirty files, a changed
+  HEAD or failed verification block receipt publication. Inspect
+  `latest-test.json` for the error. A completed invocation on a stable tree
+  can produce a failure receipt. Receipts left by an interrupted publication
+  cannot approve a candidate without the matching completed local record.
+- Review requires an exact match with the latest coordinator record in that
+  worktree, matching clean Git snapshots, the expected ancestry, and a finish
+  time within the past **60 minutes**. Retry after expiry, a new commit or a
+  failed attempt. External JSON from the older pilot requires a fresh test.
+- `READY_FOR_PR` requires a passing process and an explicit `accept` with
+  review notes. `REVISION_REQUESTED` records the reviewer's findings.
+  `BLOCKED` exits nonzero and reports the reason. `latest-review.json` records
+  the decision at review time. Re-run the gate before using an old decision.
+  `latest-dispatch.json` records dispatch errors, timeout or exit status.
+  The local records are replaced on the next corresponding action.
+
+## Trust and integration limits
+
+The local operator, coordinator, Git, Codex installation and selected test
+command are trusted. Local records help detect a fabricated or edited receipt.
+A process running as the same OS user can also change Git metadata, the clock,
+the coordinator or its records. These files provide no tamper-proof audit
+trail. The gate records the operator's review decision. The operator remains
+responsible for its quality, test coverage (including empty suites), ignored
+files and avoiding concurrent edits by other tools. Test commands run as the
+local user, outside the Codex sandbox. Their output can contain sensitive
+data. Use a trusted test environment and private evidence paths.
+
+GitHub Issue retrieval/creation, comments, push, draft PR creation and merge
+are unimplemented in the coordinator. Commits and code review are manual.
+The earlier 2026-11-24 pilot reported GitHub write denial and a Codex Cloud
+authentication failure. The local workflow uses ChatGPT-authenticated
+`codex exec` and has no Cloud dispatch dependency.
+
+## Regression verification
+
+From the repository root run
 
 ```bash
-python "$cli" review "$issue_url" "$branch" "$base" "$scratch/attempt2.json" \
-  accept "$review_summary" > "$scratch/pr.md"
-git push origin "$branch"
-gh pr create --draft --base "$base_branch" --head "$branch" \
-  --title "Research development pilot for #$issue_number" --body-file "$scratch/pr.md"
+python3 -m unittest discover -s market-history/research/development_coordinator -v
 ```
 
-The coordinator's evidence assumes a trusted local operator and Python
-invocation. It records the test command and exit status. Preserve test stdout
-separately if the Issue requires output-level evidence. Keep candidate tests
-and generated patches under review before use. GitHub permissions determine who
-can publish a branch, comment, or open a draft PR.
-
-## Pilot status on 2026-11-24
-
-- Baseline `f9729d698cf9448c99aad1ef056abf0b6057e378` from
-  `research/universal-agent-session-c-intelligence-e2e-20261123`.
-- Local fixture flow verified with real Git commits and subprocess tests.
-- GitHub allowed reading the repository. The integration returned 403
-  `Resource not accessible by integration` on Issue creation and branch
-  creation. CLI push authentication was also unavailable.
-- Codex CLI exposed Cloud dispatch, but the read-only task list returned
-  HTTP 401 when invoked with API-key variables removed. No Cloud task ID
-  was issued and no remote candidate, revision, or draft PR was published.
+The suite creates disposable repositories and commits, runs real test
+subprocesses, and checks revisions, retries, forgery, SHA and age mismatches,
+worktree changes, missing review, concurrent attempts and process failures.
+Dispatch tests use a local CLI stand-in inside a registered linked worktree.
+They check login rejection, sandbox arguments, stdin handling and process
+outcomes. A separate offline probe with the installed Codex 0.171.0 sandbox
+and the same workspace-write settings allowed a file inside the temporary
+workspace and denied a sibling file. A live ChatGPT-backed edit in a linked
+worktree remains a separate end-to-end pilot.
