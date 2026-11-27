@@ -28,11 +28,20 @@ SOURCE = {'UST_2Y': 'US_TREASURY', 'UST_10Y': 'US_TREASURY',
           'NYFED_SOFR': 'NYFED_REFERENCE_RATES'}
 
 
+def _parse_canonical_date(value: str) -> date:
+    if not isinstance(value, str):
+        raise ValueError('Expected a date in YYYY-MM-DD format')
+    parsed = date.fromisoformat(value)
+    if parsed.isoformat() != value:
+        raise ValueError('Expected a date in YYYY-MM-DD format')
+    return parsed
+
+
 def expected_observations(start: str, end: str, series: str) -> tuple[list[str], list[str]]:
-    """Return reviewed observation dates and in-window official full closures."""
+    """Return reviewed observation dates and full closures for YYYY-MM-DD bounds."""
     if series not in SOURCE:
         raise ValueError('Unreviewed calendar series')
-    first, last = date.fromisoformat(start), date.fromisoformat(end)
+    first, last = _parse_canonical_date(start), _parse_canonical_date(end)
     if first > last or first.year != last.year or first.year not in FULL_CLOSE or \
             (last - first).days > 31:
         raise ValueError('No reviewed source calendar for period')

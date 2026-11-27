@@ -4,6 +4,18 @@ from universal_agent.us_rates_calendar import expected_observations, publication
 
 
 class USRatesCalendarTests(unittest.TestCase):
+    def test_both_bounds_require_canonical_calendar_dates(self):
+        invalid_dates = (
+            '20180501', '2018-W18-2', '2018-5-01', ' 2018-05-01',
+            '2018-05-01\n', '2018-02-29', '2018-04-31', '', None,
+            20180501, True, False, b'2018-05-01',
+        )
+        for invalid in invalid_dates:
+            for bounds in ((invalid, '2018-05-31'), ('2018-05-01', invalid)):
+                with self.subTest(bounds=bounds):
+                    with self.assertRaises(ValueError):
+                        expected_observations(*bounds, 'UST_2Y')
+
     def test_memorial_day_excluded_but_adjacent_observations_kept(self):
         for series in ('UST_2Y', 'UST_10Y', 'NYFED_SOFR'):
             dates, closed = expected_observations('2018-05-01', '2018-05-31', series)
