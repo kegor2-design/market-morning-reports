@@ -35,10 +35,18 @@ def _parse_date_bound(value: str) -> date:
     return date.fromisoformat(value)
 
 
+def _source_for_series(series: str) -> str:
+    if not isinstance(series, str):
+        raise ValueError('Unreviewed calendar series')
+    try:
+        return SOURCE[series]
+    except (KeyError, TypeError):
+        raise ValueError('Unreviewed calendar series') from None
+
+
 def expected_observations(start: str, end: str, series: str) -> tuple[list[str], list[str]]:
     """Return reviewed observation dates and in-window official full closures."""
-    if series not in SOURCE:
-        raise ValueError('Unreviewed calendar series')
+    _source_for_series(series)
     first, last = _parse_date_bound(start), _parse_date_bound(end)
     if first > last or first.year != last.year or first.year not in FULL_CLOSE or \
             (last - first).days > 31:
@@ -51,9 +59,8 @@ def expected_observations(start: str, end: str, series: str) -> tuple[list[str],
 
 def publication_metadata(series: str) -> dict:
     """Describe the schedule without claiming historical first access."""
-    if series not in SOURCE:
-        raise ValueError('Unreviewed calendar series')
-    return {'source_id': SOURCE[series], 'observation_calendar': SIFMA_ARCHIVE,
+    source_id = _source_for_series(series)
+    return {'source_id': source_id, 'observation_calendar': SIFMA_ARCHIVE,
             'source_policy': NYFED_POLICY if series == 'NYFED_SOFR' else TREASURY_ARCHIVE,
             'publication_lag': 'next_business_day' if series == 'NYFED_SOFR' else
                                'historical_posting_time_unknown',

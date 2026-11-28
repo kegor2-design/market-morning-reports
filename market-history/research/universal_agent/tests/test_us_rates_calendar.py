@@ -5,6 +5,19 @@ from universal_agent.us_rates_calendar import expected_observations, publication
 
 
 class USRatesCalendarTests(unittest.TestCase):
+    def test_both_apis_reject_unsupported_and_unhashable_series(self):
+        class UnhashableSeries(str):
+            __hash__ = None
+
+        for series in ('UNKNOWN', None, 2, b'UST_2Y', ['UST_2Y'],
+                       {'series': 'UST_2Y'}, {'UST_2Y'}, UnhashableSeries('UST_2Y')):
+            with self.subTest(api='expected_observations', series=series):
+                with self.assertRaises(ValueError):
+                    expected_observations('2018-05-01', '2018-05-31', series)
+            with self.subTest(api='publication_metadata', series=series):
+                with self.assertRaises(ValueError):
+                    publication_metadata(series)
+
     def test_both_bounds_require_canonical_dates(self):
         invalid_bounds = (
             '20180528', '2018-W22-1', '2018-5-28', '2018-05-1',
