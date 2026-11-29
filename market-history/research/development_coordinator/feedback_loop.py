@@ -638,6 +638,9 @@ def recovery_verdict(run, result, side):
         if (not unexpected or loader_placeholders) and loader_cause(run, test, diagnostic):
             result["root_cause"] = diagnostic
             return "code"
+        if kind == "ModuleNotFoundError" and loader_placeholders:
+            result["root_cause"] = diagnostic
+            return "environment"
     if unexpected:
         return "discovery"
     if kind in ("SyntaxError", "ModuleNotFoundError"):

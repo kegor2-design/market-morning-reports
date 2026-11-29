@@ -524,7 +524,7 @@ class RecoveryTest(unittest.TestCase):
                             feedback_loop.decide(Path("/state"), run, result)
                     result["test"]["observation"]["diagnostic"]["path"] = "/head/sources/other.py"
                     self.assertEqual(feedback_loop.recovery_verdict(run, result, "HEAD"),
-                                     "discovery" if placeholder in outcomes else unrelated)
+                                     ("environment" if kind == "ModuleNotFoundError" else "discovery") if placeholder in outcomes else unrelated)
             for outcomes in ({placeholder: "pass"}, {placeholder: "error", "test_new.case": "error"},
                              dict.fromkeys([*self.plan()["test_ids"], placeholder], "error")):
                 with self.subTest(kind=kind, unapproved=outcomes):
