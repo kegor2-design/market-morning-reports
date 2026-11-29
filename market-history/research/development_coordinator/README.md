@@ -450,6 +450,8 @@ Issue 17 requires the protocol for local completion and cannot use standalone
 manual acceptance. For this development attempt,
 keep the Phase 3.2B runtime pinned to
 `022024ff56b12453ecca9dcfff719922313dc555`. That runtime predates this option.
+The operator-approved repair starts from source copy
+`2459b99baaa73b66dc3c6a570fd90d58b52974bd`.
 The operator must verify this candidate from the trusted baseline and an
 independent executor, including the full BASE/HEAD regression evidence and a
 live sandbox CSV integration check. The new protocol is available once the
@@ -507,6 +509,10 @@ object on success. For a diagnosed failure, `diagnostic` can contain
 `environment`, `missing_csv`, `SyntaxError` and `ModuleNotFoundError`.
 For `missing_csv`, supply the failing CSV path. For a candidate loader
 failure, supply the independently attributed absolute sandbox source path.
+For `ModuleNotFoundError` raised in a dependency, include `import_chain`
+with the ordered absolute paths of the independently observed causal import
+frames. A changed importer can account for a missing dependency raised in
+an unchanged file.
 An otherwise passing report includes `fixture_tests`, mapping each restored
 path to the passing test ID observed consuming it. The observer must exit
 successfully only for a passing report.
@@ -518,7 +524,8 @@ matching fixture hashes, and the required CSV checks on each side. A
 HEAD assertion failure or a loader failure attributed to changed code
 against a passing equivalent BASE enters the existing Reviewer loop.
 When unittest reports a synthetic `unittest.loader._FailedTest.*` error
-in place of missing original IDs, retain both in the discovery record.
+for a module with missing original or approved new IDs, retain both in
+the discovery record.
 The independent changed-source attribution permits revision, and completion
 still requires an exact passing HEAD report with every approved ID.
 Unresolved discovery differences, missing evidence, environment and data
@@ -540,6 +547,7 @@ resuming across restarts.
 - `test_coordinator.RegressionObservationTest.test_phase33_observer_report_rejects_duplicate_ids`
 - `test_feedback_loop.RecoveryTest.test_phase33_ambiguous_pending_launch_never_reexecutes`
 - `test_feedback_loop.RecoveryTest.test_phase33_attributes_candidate_loader_errors_and_routes_to_review`
+- `test_feedback_loop.RecoveryTest.test_phase33_attributes_transitive_missing_import_to_changed_importer`
 - `test_feedback_loop.RecoveryTest.test_phase33_classifies_complete_discovery_csv_errors_as_data`
 - `test_feedback_loop.RecoveryTest.test_phase33_code_assertions_route_to_review`
 - `test_feedback_loop.RecoveryTest.test_phase33_completion_rejects_legacy_checkpoint`
@@ -550,7 +558,21 @@ resuming across restarts.
 - `test_feedback_loop.RecoveryTest.test_phase33_recovers_both_exact_csvs_and_rejects_bad_hash`
 - `test_feedback_loop.RecoveryTest.test_phase33_rejects_unauthorized_csv_paths_and_source_permissions`
 - `test_feedback_loop.RecoveryTest.test_phase33_requires_both_independent_csv_checks_and_regressions`
+- `test_feedback_loop.RecoveryTest.test_phase33_routes_syntax_error_in_approved_new_test_module_to_review`
 
-The focused tests exercise control flow and the observation channel. Final
-acceptance requires independent full regression and live kernel sandbox
-evidence in addition to these tests.
+The PATH regression uses a local launcher fixture to test real executable
+resolution, process launch, and fail-closed behavior. Run the live check
+separately from the coordinator source directory on the host, where Codex
+can create kernel namespaces.
+
+The explicitly invoked check ID is
+`test_feedback_loop.RecoveryTest.live_phase33_csv_sandbox`.
+
+```sh
+python3 -B -m unittest -v test_feedback_loop.RecoveryTest.live_phase33_csv_sandbox
+```
+
+The live check launches Codex with a temporary home, runs the isolation
+probe, and reads both synthetic CSVs in two separate read-only sandboxes.
+Final acceptance requires independent full BASE and HEAD regressions and
+live CSV evidence for the approved inputs.

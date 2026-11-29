@@ -2,12 +2,14 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import time
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -505,7 +507,7 @@ class RecoveryTest(unittest.TestCase):
     def test_phase33_attributes_candidate_loader_errors_and_routes_to_review(self):
         run = dict(recovery=self.plan(), base="base", head="head", baseline=self.record("base"),
                    changed_files=["prices.py"])
-        placeholder = "unittest.loader._FailedTest.test_prices"
+        placeholder = "unittest.loader._FailedTest.prices"
         for kind, unrelated in (("SyntaxError", "discovery"), ("ModuleNotFoundError", "environment")):
             for outcomes in ({}, dict.fromkeys(self.plan()["test_ids"], "error"), {placeholder: "error"}):
                 with self.subTest(kind=kind, outcomes=outcomes):
@@ -528,6 +530,38 @@ class RecoveryTest(unittest.TestCase):
                 with self.subTest(kind=kind, unapproved=outcomes):
                     result = self.record("head", 1, outcomes, dict(kind=kind, path="/head/sources/prices.py"))
                     self.assertEqual(feedback_loop.recovery_verdict(run, result, "HEAD"), "discovery")
+
+    def test_phase33_attributes_transitive_missing_import_to_changed_importer(self):
+        run = dict(recovery=self.plan(), base="base", head="head", baseline=self.record("base"),
+                   changed_files=["prices.py"])
+        diagnostic = dict(kind="ModuleNotFoundError", path="/head/sources/unchanged.py",
+                          import_chain=["/head/sources/prices.py", "/head/sources/unchanged.py"])
+        result = self.record("head", 1, {}, diagnostic)
+        with patch.object(feedback_loop, "recovery_test"):
+            feedback_loop.regression(Path("/state"), run, Path("/evidence"), result)
+        self.assertEqual((run["phase"], result["failure_category"]), ("review", "code"))
+        self.assertEqual(result["root_cause"], diagnostic)
+        diagnostic["import_chain"] = ["/outside/prices.py", "/head/sources/unchanged.py"]
+        self.assertEqual(feedback_loop.recovery_verdict(run, result, "HEAD"), "environment")
+        diagnostic["import_chain"] = ["prices.py"]
+        self.assertEqual(feedback_loop.recovery_verdict(run, result, "HEAD"), "evidence")
+
+    def test_phase33_routes_syntax_error_in_approved_new_test_module_to_review(self):
+        plan = self.plan()
+        addition = "test_new.NewTest.test_price"
+        plan["approved_new_test_ids"] = [addition]
+        run = dict(recovery=plan, base="base", head="head", baseline=self.record("base"),
+                   changed_files=["test_new.py"])
+        placeholder = "unittest.loader._FailedTest.test_new"
+        outcomes = dict.fromkeys(plan["test_ids"], "pass")
+        outcomes[placeholder] = "error"
+        result = self.record("head", 1, outcomes, dict(kind="SyntaxError", path="/head/sources/test_new.py"))
+        with patch.object(feedback_loop, "recovery_test"):
+            feedback_loop.regression(Path("/state"), run, Path("/evidence"), result)
+        self.assertEqual((run["phase"], result["failure_category"]), ("review", "code"))
+        self.assertEqual(result["discovery"], dict(missing=[addition], unexpected=[placeholder]))
+        outcomes["unittest.loader._FailedTest.unapproved"] = outcomes.pop(placeholder)
+        self.assertEqual(feedback_loop.recovery_verdict(run, result, "HEAD"), "discovery")
 
     def test_phase33_code_assertions_route_to_review(self):
         run = dict(recovery=self.plan())
@@ -574,24 +608,75 @@ class RecoveryTest(unittest.TestCase):
                 feedback_loop.verify_recovery(Path("/state"), run, {"head": "head"}, head)
 
     def test_phase33_host_resolves_codex_before_scrubbing_worker_path(self):
-        result = {}
-        run = dict(worktree="/checkout", allowed_files=[], test_inputs=[], deadline=time.time() + 30)
-        with (patch.object(feedback_loop.c, "sandbox_profile",
-                           return_value=("/operator/bin/codex", {"PATH": "/operator/bin"}, [])) as profile,
-              patch.object(feedback_loop.c, "run_process",
-                           return_value=dict(outcome="passed", returncode=0)) as launch):
-            work = Path("/sandbox/sources")
-            prefix, env = feedback_loop.sandbox_command(run, Path("/evidence"), result, work, "base", {})
-            profile.assert_called_once_with(work, writable=False)
-            command = feedback_loop.csv_command(prefix, {"KOSPI.csv": "a" * 64})
-            self.assertEqual(command[0], "/operator/bin/codex")
-            self.assertIn("PATH=/usr/bin:/bin", command)
-            self.assertNotIn("PATH=/operator/bin", command)
-            self.assertEqual(launch.call_args.kwargs["env"], env)
-            launch.return_value = dict(outcome="failed", returncode=1)
-            with self.assertRaises(feedback_loop.Stop) as error:
-                feedback_loop.sandbox_command(run, Path("/evidence"), {}, work, "base", {})
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            host_bin, home, work = (root / name for name in ("bin", "home", "sources"))
+            for path in (host_bin, home, work):
+                path.mkdir()
+            executable = host_bin / "codex"
+            executable.write_text("#!/bin/sh\nprintf 'fixture launcher reached\\n'\nexit 1\n")
+            executable.chmod(0o700)
+            env = dict(PATH=str(host_bin), HOME=str(home), LANG="C.UTF-8")
+            run = dict(worktree=str(root / "checkout"), allowed_files=[], test_inputs=[],
+                       deadline=time.time() + 10)
+            result = {}
+            with (patch.dict(os.environ, env, clear=True),
+                  self.assertRaises(feedback_loop.Stop) as error):
+                feedback_loop.sandbox_command(run, root / "evidence", result, work, "BASE", {})
             self.assertEqual(error.exception.category, "permission")
+            probe = result["test_sandbox"]
+            self.assertEqual(probe["argv"][0], str(executable))
+            self.assertEqual(probe["output_tail"], "fixture launcher reached\n")
+            command = feedback_loop.csv_command(feedback_loop.sandbox_prefix(probe), {})
+            self.assertEqual(command[0], str(executable))
+            self.assertIn("PATH=/usr/bin:/bin", command)
+
+    def live_phase33_csv_sandbox(self):
+        found = shutil.which("codex")
+        self.assertIsNotNone(found, "Live sandbox test requires Codex on the host PATH.")
+        executable = Path(found).resolve()
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            host_bin, home, private = (root / name for name in ("bin", "home", "private"))
+            for path in (host_bin, home, private):
+                path.mkdir(mode=0o700)
+            (home / ".codex").mkdir(mode=0o700)
+            (host_bin / "codex").symlink_to(executable)
+            host_path = os.pathsep.join((str(host_bin), os.environ.get("PATH", os.defpath)))
+            env = dict(PATH=host_path, HOME=str(home), CODEX_HOME=str(home / ".codex"), LANG="C.UTF-8")
+            approvals = {}
+            for market, close in (("KOSPI", 10), ("KOSDAQ", 20)):
+                source = private / f"{market}.csv"
+                data = f"date,close\n2020-01-02,{close}\n".encode()
+                source.write_bytes(data)
+                approvals[f"data/{source.name}"] = dict(
+                    source=str(source), sha256=hashlib.sha256(data).hexdigest())
+            run = dict(worktree=str(root / "checkout"), allowed_files=[], test_inputs=[],
+                       deadline=time.time() + 60, recovery=self.plan(approvals))
+            with (patch.dict(os.environ, env, clear=True),
+                  patch.object(feedback_loop.c, "directory", return_value=root / "git")):
+                for side in ("BASE", "HEAD"):
+                    with self.subTest(side=side):
+                        work = root / side / "sources"
+                        work.mkdir(parents=True)
+                        result = {}
+                        payloads, manifest = feedback_loop.approved_fixtures(run, result)
+                        try:
+                            prefix, launch_env = feedback_loop.sandbox_command(
+                                run, root / "evidence", result, work, side, payloads)
+                        except feedback_loop.Stop as error:
+                            self.fail(f"{error} {result.get('test_sandbox', {}).get('output_tail', '')}")
+                        self.assertEqual(prefix[0], str(executable))
+                        self.assertEqual(launch_env["PATH"], host_path)
+                        command = feedback_loop.csv_command(prefix, manifest)
+                        self.assertIn("PATH=/usr/bin:/bin", command)
+                        check = feedback_loop.c.run_process(command, work, 20, env=launch_env)
+                        self.assertTrue(feedback_loop.passed(check), check["output_tail"])
+                        worker_env = feedback_loop.c.run_process(
+                            prefix + feedback_loop.TEST_ENV + ["/usr/bin/printenv", "PATH"],
+                            work, 20, env=launch_env)
+                        self.assertTrue(feedback_loop.passed(worker_env), worker_env["output_tail"])
+                        self.assertEqual(worker_env["output_tail"].splitlines()[-1], "/usr/bin:/bin")
 
     def test_phase33_ambiguous_pending_launch_never_reexecutes(self):
         state, evidence = Path("/state"), Path("/evidence")

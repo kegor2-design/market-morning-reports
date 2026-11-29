@@ -560,8 +560,13 @@ def loader_cause(run, test, diagnostic):
         return None
     path = Path(diagnostic.get("path", ""))
     workspace = Path(test["regression"]["workspace"])
-    if path.is_relative_to(workspace) and path.relative_to(workspace).as_posix() in run["changed_files"]:
-        return diagnostic
+    if not path.is_relative_to(workspace) or ".." in path.parts:
+        return None
+    # A changed importer can trigger an error in an unchanged dependency.
+    for frame in (path, *map(Path, diagnostic.get("import_chain", []))):
+        if frame.is_relative_to(workspace) and ".." not in frame.parts:
+            if frame.relative_to(workspace).as_posix() in run["changed_files"]:
+                return diagnostic
     return None
 
 
@@ -582,11 +587,20 @@ def recovery_verdict(run, result, side):
     outcomes = ("pass", "fail", "error", "skip", "permission", "environment", "data")
     if (not isinstance(report, dict) or any(value not in outcomes for value in report.values())
             or not isinstance(diagnostic, dict)
-            or not diagnostic.keys() <= {"kind", "path", "detail"}
-            or any(not isinstance(value, str) or len(value) > 4096 for value in diagnostic.values())
+            or not diagnostic.keys() <= {"kind", "path", "detail", "import_chain"}
+            or any(not isinstance(value, str) or len(value) > 4096
+                   for key, value in diagnostic.items() if key != "import_chain")
             or diagnostic.get("kind") not in (None, "permission", "environment", "missing_csv",
                                               "SyntaxError", "ModuleNotFoundError")):
         return "evidence"
+    if "import_chain" in diagnostic:
+        chain = diagnostic["import_chain"]
+        if (diagnostic.get("kind") != "ModuleNotFoundError" or not isinstance(chain, list)
+                or not 1 <= len(chain) <= 64
+                or any(not isinstance(frame, str) or len(frame) > 4096
+                       or not Path(frame).is_absolute() or ".." in Path(frame).parts
+                       for frame in chain)):
+            return "evidence"
     expected = set(run["recovery"]["test_ids"])
     if side == "HEAD":
         expected.update(run["recovery"]["approved_new_test_ids"])
@@ -608,14 +622,16 @@ def recovery_verdict(run, result, side):
     if "data" in statuses:
         return "data"
     if kind in ("SyntaxError", "ModuleNotFoundError") and side == "HEAD":
-        # unittest can substitute loader errors for original tests it could
+        # unittest can substitute loader errors for approved tests it could
         # not import. Ordinary unapproved IDs still block discovery.
         failed_test_prefix = "unittest.loader._FailedTest."
         loader_placeholders = (
-            missing.intersection(run["recovery"]["test_ids"])
+            missing
             and all(test_id.startswith(failed_test_prefix) and report[test_id] == "error"
                     and all(part.isidentifier()
                             for part in test_id[len(failed_test_prefix):].split("."))
+                    and any(missing_id.startswith(test_id[len(failed_test_prefix):] + ".")
+                            for missing_id in missing)
                     for test_id in unexpected)
             and "environment" not in statuses and "skip" not in statuses
         )
