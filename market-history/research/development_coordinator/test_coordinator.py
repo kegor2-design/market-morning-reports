@@ -690,6 +690,7 @@ class RegressionReportTest(unittest.TestCase):
                            f"print({prefix + report!r}); print('x' * 10000)"]
                 result = coordinator.run_process(command, Path.cwd(), 5, capture_regression=True)
                 self.assertEqual(result["regression_report"], expected)
+                self.assertEqual(result["regression_report_invalid"], expected is None)
                 self.assertNotIn(prefix, result["output_tail"])
 
 if __name__ == "__main__":

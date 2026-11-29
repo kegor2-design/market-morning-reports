@@ -9,6 +9,7 @@ import time
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -500,6 +501,71 @@ class RecoveryTest(unittest.TestCase):
                             feedback_loop.regression(Path("/state"), run, Path("/evidence"), result)
                         self.assertEqual(failure.exception.category, category)
                 self.assertEqual(result["failure_category"], category)
+
+    def test_phase33_head_discovery_import_uses_real_regression_receipts(self):
+        test_id = "test_prices.PriceTest.test_close"
+        harness = """
+import json
+import unittest
+
+suite = unittest.defaultTestLoader.discover(".")
+result = unittest.TextTestRunner().run(suite)
+if result.wasSuccessful():
+    print("COORDINATOR_REGRESSION " + json.dumps({test_id: "pass"}))
+raise SystemExit(not result.wasSuccessful())
+"""
+        manifest = {"data/KOSPI.csv": "0" * 64}
+        for changed_files, expected in ((["prices.py"], "code"), (["unrelated.py"], "environment")):
+            with self.subTest(changed_files=changed_files), TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                state, evidence = root / "state", root / "evidence"
+                state.mkdir()
+                evidence.mkdir()
+                current = dict(head="base", branch="research/example", status="", worktree=str(root / "checkout"))
+                run = dict(base="base", head="base", worktree=current["worktree"], branch=current["branch"],
+                           test_argv=[sys.executable, "-B", "-c", f"test_id = {test_id!r}\n" + harness],
+                           run_id="loop", deadline=time.time() + 30, changed_files=changed_files,
+                           recovery=dict(self.plan(manifest), test_ids=[test_id]))
+
+                def prepare(run, evidence, result, argv, work, commit, fixtures):
+                    (work / "test_prices.py").write_text(
+                        "import unittest\nimport prices\n"
+                        "class PriceTest(unittest.TestCase):\n"
+                        "    def test_close(self):\n"
+                        "        self.assertEqual(prices.close, 10)\n")
+                    source = "import phase33_missing_dependency\nclose = 10\n"
+                    if commit == "base":
+                        if "prices.py" in changed_files:
+                            source = "close = 10\n"
+                        else:
+                            (work / "phase33_missing_dependency.py").touch()
+                    (work / "prices.py").write_text(source)
+                    return argv, {}
+
+                with (patch.object(feedback_loop.c, "snapshot", side_effect=lambda: current.copy()),
+                      patch.object(feedback_loop.c, "directory", return_value=root / "git"),
+                      patch.object(feedback_loop.c, "dispatch_scratch", return_value=root),
+                      patch.object(feedback_loop, "approved_fixtures", return_value=({}, manifest)),
+                      patch.object(feedback_loop, "sandbox_command", side_effect=prepare)):
+                    feedback_loop.baseline(state, run, evidence)
+                    self.assertEqual(run["baseline"]["test"]["regression_report"], {test_id: "pass"})
+                    current["head"] = run["head"] = "head"
+                    run["phase"] = "test"
+                    attempt = dict(diff_check=dict(outcome="passed"))
+                    if expected == "code":
+                        feedback_loop.regression(state, run, evidence, attempt)
+                        self.assertEqual(run["phase"], "review")
+                        cause = dict(path="prices.py", missing_module="phase33_missing_dependency")
+                        self.assertEqual(attempt["discovery"]["import_failure"], cause)
+                        log = json.loads(feedback_loop.feedback_test_log(run, attempt))
+                        self.assertEqual(log["discovery"]["import_failure"], cause)
+                    else:
+                        with self.assertRaises(feedback_loop.Stop) as failure:
+                            feedback_loop.regression(state, run, evidence, attempt)
+                        self.assertEqual(failure.exception.status, "BLOCKED_ENV")
+                    self.assertEqual(attempt["failure_category"], expected)
+                    self.assertEqual(attempt["discovery"]["missing"], [test_id])
+                    self.assertIsNone(attempt["test"]["regression_report"])
 
     def test_phase33_requires_independent_equivalent_receipts(self):
         run = dict(recovery=self.plan(), run_id="loop", base="base", head="head",

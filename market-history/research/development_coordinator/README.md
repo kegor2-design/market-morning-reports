@@ -483,6 +483,12 @@ should be reviewed independently of the candidate. BASE must pass the
 original IDs before implementation runs. HEAD must execute the original
 IDs plus every approved addition. A valid HEAD code failure enters the
 existing review and revision loop. A BASE failure blocks model calls.
+When HEAD misses original test IDs because a changed source file imports a
+missing module, the loop can route that failure to review using a passing,
+independent BASE run with the same command and fixture hashes and a HEAD
+traceback pointing to the changed import. The discovery record keeps the
+missing IDs, changed path and module name. HEAD still needs a passing report
+with the exact approved IDs before acceptance.
 
 Evidence includes the original approval, per-source digest decisions, exact
 test IDs and outcomes, independent execution receipts, and launch history.
@@ -490,6 +496,6 @@ A completed receipt can be adopted after an interruption. A handled interrupt
 allows one replacement launch per regression. A crash with an ambiguous
 in-flight launch blocks to avoid duplicate execution. An unavailable approved
 source can be retried once via `loop-resume` within the original deadline.
-Missing approval, incorrect hashes, discovery mismatches, skips and permission
-failures block the run. The legacy invocation remains available for operators
-without a pinned recovery plan.
+Missing approval, incorrect hashes, unapproved test IDs, unresolved discovery
+mismatches, skips and permission failures block the run. The legacy invocation
+remains available for operators without a pinned recovery plan.

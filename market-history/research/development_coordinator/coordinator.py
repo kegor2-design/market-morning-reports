@@ -179,6 +179,7 @@ def run_process(argv, cwd, timeout, *, prompt=None, env=None, show_output=False,
                             invalid = True
                 continued = not complete
             record["regression_report"] = None if invalid else report
+            record["regression_report_invalid"] = invalid
         output.seek(0, os.SEEK_END)
         output.seek(max(0, output.tell() - 8192))
         record["output_tail"] = output.read().decode("utf-8", errors="replace")

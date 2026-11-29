@@ -473,6 +473,42 @@ def recovery_test(state, run, evidence, result, side):
     c.write_record(state / CHECKPOINT, run)
 
 
+def equivalent_regressions(base, head):
+    return (base["run_id"] != head["run_id"] and base["cwd"] != head["cwd"]
+            and base["finished_at"] <= head["started_at"]
+            and base["regression"]["fixtures"] == head["regression"]["fixtures"]
+            and [part.replace(base["cwd"], "{sandbox}") for part in base["argv"]]
+            == [part.replace(head["cwd"], "{sandbox}") for part in head["argv"]])
+
+
+def head_discovery_import(run, test, missing):
+    base = run.get("baseline", {}).get("test")
+    if (not base or test["returncode"] == 127 or not test.get("regression")
+            or not set(run["recovery"]["test_ids"]).intersection(missing)
+            or base.get("regression", {}).get("commit") != run["base"]
+            or test["regression"].get("commit") != run["head"]
+            or recovery_verdict(run, {"test": base}, "BASE") is not None
+            or not equivalent_regressions(base, test)):
+        return None
+    _, marker, traceback = test["output_tail"].rpartition("Traceback (most recent call last):\n")
+    if not marker:
+        return None
+    error = re.search(r"(?m)^ModuleNotFoundError: No module named '([\w.]+)'$", traceback)
+    if not error:
+        return None
+    frames = re.findall(r'(?m)^  File "([^"\n]+)", line \d+, in .*$', traceback[:error.start()])
+    if not frames:
+        return None
+    path = Path(frames[-1])
+    sandbox = Path(test["cwd"])
+    if not path.is_relative_to(sandbox):
+        return None
+    source = path.relative_to(sandbox).as_posix()
+    if source in run["changed_files"]:
+        return dict(path=source, missing_module=error[1])
+    return None
+
+
 def recovery_verdict(run, result, side):
     test = result["test"]
     category = test_failure(test)
@@ -482,15 +518,34 @@ def recovery_verdict(run, result, side):
     expected = set(run["recovery"]["test_ids"])
     if side == "HEAD":
         expected.update(run["recovery"]["approved_new_test_ids"])
-    if not isinstance(report, dict) or set(report) != expected:
-        if category in ("environment", "data"):
-            return category
-        result["discovery"] = dict(missing=sorted(expected - set(report or {})),
-                                   unexpected=sorted(set(report or {}) - expected))
+    reported = set(report) if isinstance(report, dict) else set()
+    statuses = report.values() if isinstance(report, dict) else ()
+    invalid = test.get("regression_report_invalid") or any(
+        status not in ("pass", "fail", "error", "skip", "permission", "environment", "data")
+        for status in statuses)
+    if not isinstance(report, dict) or reported != expected:
+        missing, unexpected = expected - reported, reported - expected
+        result["discovery"] = dict(missing=sorted(missing), unexpected=sorted(unexpected))
+        if "permission" in statuses:
+            return "permission"
+        if category == "data" or "data" in statuses:
+            return "data"
+        if invalid:
+            return "evidence"
+        if unexpected:
+            return "discovery"
+        if "environment" in statuses:
+            return "environment"
+        if "skip" in statuses:
+            return "test"
+        if category == "environment":
+            cause = head_discovery_import(run, test, missing) if side == "HEAD" else None
+            if cause:
+                result["discovery"]["import_failure"] = cause
+                return "code"
+            return "environment"
         return "discovery"
-    statuses = report.values()
-    if any(status not in ("pass", "fail", "error", "skip", "permission", "environment", "data")
-           for status in statuses):
+    if invalid:
         return "evidence"
     failed = any(status != "pass" for status in statuses)
     if failed == passed(test):
@@ -535,9 +590,13 @@ def regression(state, run, evidence, attempt):
     run["phase"] = "review"
 
 
-def feedback_test_log(run, test):
+def feedback_test_log(run, attempt):
+    test = attempt["test"]
     if (run.get("recovery") or {}).get("fixtures"):
-        return json.dumps({key: value for key, value in test["regression_report"].items() if value != "pass"})
+        failures = {key: value for key, value in (test["regression_report"] or {}).items() if value != "pass"}
+        if "discovery" in attempt:
+            return json.dumps(dict(failed_tests=failures, discovery=attempt["discovery"]))
+        return json.dumps(failures)
     return test["output_tail"]
 
 
@@ -550,7 +609,7 @@ def reviewer(state, run, evidence, attempt):
     test = attempt["test"]
     packet = dict(issue=run["issue"], candidate=run["head"], diff=diff.decode(),
                   test_argv=run["test_argv"], test_outcome=test["outcome"], returncode=test["returncode"],
-                  test_log=feedback_test_log(run, test), git_diff_check=attempt["diff_check"]["output_tail"],
+                  test_log=feedback_test_log(run, attempt), git_diff_check=attempt["diff_check"]["output_tail"],
                   failure_category=attempt["failure_category"])
     packet["coordinator_checks"] = [
         "candidate Git scope and blobs", "pinned acceptance receipt", "separate role executions and budgets",
@@ -612,7 +671,7 @@ def decide(state, run, attempt):
     if run["retries"] >= MAX_RETRIES:
         raise Stop(attempt["failure_category"] or "code", "Two revision attempts exhausted.", "FAILED")
     run["feedback"] = dict(reviewer=decision, test_argv=run["test_argv"], outcome=test["outcome"],
-                           returncode=test["returncode"], test_log=feedback_test_log(run, test),
+                           returncode=test["returncode"], test_log=feedback_test_log(run, attempt),
                            git_diff_check=attempt["diff_check"]["output_tail"],
                            failure_category=attempt["failure_category"])
     run["retries"] += 1
@@ -696,10 +755,7 @@ def verify_recovery(state, run, current, head):
                 or not run["started_at"] <= test["started_at"] <= test["finished_at"] <= run["deadline"]):
             raise Stop("evidence", f"Invalid {side} recovery evidence.")
     base_test, head_test = baseline_result["test"], head["test"]
-    if (baseline_id == head_test["run_id"] or base_test["cwd"] == head_test["cwd"]
-            or base_test["finished_at"] > head_test["started_at"]
-            or [part.replace(base_test["cwd"], "{sandbox}") for part in base_test["argv"]]
-            != [part.replace(head_test["cwd"], "{sandbox}") for part in head_test["argv"]]):
+    if not equivalent_regressions(base_test, head_test):
         raise Stop("evidence", "BASE and HEAD need independent, equivalent regression executions.")
     return baseline_id
 
