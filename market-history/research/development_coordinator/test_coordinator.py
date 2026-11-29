@@ -682,16 +682,28 @@ class CoordinatorTest(unittest.TestCase):
 
 class RegressionReportTest(unittest.TestCase):
     def test_phase33_report_survives_output_tail_and_rejects_duplicate_ids(self):
-        prefix = "COORDINATOR_REGRESSION "
         for report, expected in (('{"test.original":"pass"}', {"test.original": "pass"}),
                                  ('{"test.original":"pass","test.original":"fail"}', None)):
             with self.subTest(report=report):
-                command = [sys.executable, "-B", "-c",
-                           f"print({prefix + report!r}); print('x' * 10000)"]
+                observation = '{"tests":' + report + ',"diagnostic":""}'
+                command = [sys.executable, "-B", "-c", "import os; "
+                           f"os.write(int(os.environ['COORDINATOR_REPORT_FD']), {observation.encode()!r}); "
+                           "print('x' * 10000)"]
                 result = coordinator.run_process(command, Path.cwd(), 5, capture_regression=True)
                 self.assertEqual(result["regression_report"], expected)
                 self.assertEqual(result["regression_report_invalid"], expected is None)
-                self.assertNotIn(prefix, result["output_tail"])
+                self.assertNotIn("test.original", result["output_tail"])
+
+    def test_phase33_stdout_cannot_supply_observer_evidence(self):
+        payload = '{"tests":{"test.original":"pass"},"diagnostic":""}'
+        forged_summary = 'COORDINATOR_REGRESSION {"test.original":"pass"}'
+        worker = [sys.executable, "-B", "-c", f"print({payload!r}); print({forged_summary!r})"]
+        observer = [sys.executable, "-I", "-B", "-c",
+                    "import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:], close_fds=True))"]
+        result = coordinator.run_process(observer + worker, Path.cwd(), 5, capture_regression=True)
+        self.assertEqual(result["outcome"], "passed")
+        self.assertIn(payload, result["output_tail"])
+        self.assertIsNone(result["regression_report"])
 
 if __name__ == "__main__":
     unittest.main()

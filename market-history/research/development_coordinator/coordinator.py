@@ -12,7 +12,7 @@ import stat
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile, gettempdir, mkdtemp
 from uuid import uuid4
@@ -131,11 +131,16 @@ def run_process(argv, cwd, timeout, *, prompt=None, env=None, show_output=False,
     record = {"argv": argv, "cwd": str(cwd), "started_at": time.time(),
               "timeout_seconds": timeout, "returncode": None}
     started = time.monotonic()
-    with TemporaryFile() as output:
+    with TemporaryFile() as output, (TemporaryFile() if capture_regression else nullcontext()) as observation:
+        options = {}
+        if observation is not None:
+            fd = observation.fileno()
+            env = dict(os.environ if env is None else env, COORDINATOR_REPORT_FD=str(fd))
+            options["pass_fds"] = (fd,)
         try:
             with subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE,
                                   stdout=output, stderr=subprocess.STDOUT, env=env,
-                                  start_new_session=True) as proc:
+                                  start_new_session=True, **options) as proc:
                 try:
                     proc.communicate(input=prompt, timeout=timeout)
                 except BaseException:
@@ -158,27 +163,26 @@ def run_process(argv, cwd, timeout, *, prompt=None, env=None, show_output=False,
             output.seek(0)
             shutil.copyfileobj(output, sys.stdout.buffer)
             sys.stdout.buffer.flush()
-        if capture_regression:
-            # The operator's harness emits one report. Read bounded chunks so a
-            # candidate cannot force us to allocate an arbitrarily large line.
-            output.seek(0)
-            prefix = b"COORDINATOR_REGRESSION "
+        if observation is not None:
+            observation.seek(0)
+            payload = observation.read(1024 * 1024 + 1)
             report = None
             invalid = False
-            continued = False
-            while chunk := output.readline(1024 * 1024):
-                complete = chunk.endswith(b"\n")
-                if not continued and chunk.startswith(prefix):
-                    if report is not None or not complete:
-                        invalid = True
-                    else:
-                        try:
-                            report = json.loads(chunk[len(prefix):], object_pairs_hook=regression_report_pairs)
-                            invalid |= not isinstance(report, dict)
-                        except (ValueError, RecursionError):
-                            invalid = True
-                continued = not complete
-            record["regression_report"] = None if invalid else report
+            if payload:
+                try:
+                    if len(payload) > 1024 * 1024:
+                        raise ValueError("Oversized regression observation.")
+                    report = json.loads(payload, object_pairs_hook=regression_report_pairs)
+                    if (not isinstance(report, dict) or report.keys() != {"tests", "diagnostic"}
+                            or not isinstance(report["tests"], dict)
+                            or not isinstance(report["diagnostic"], str)
+                            or len(report["diagnostic"]) > 8192):
+                        raise ValueError("Invalid regression observation.")
+                except (ValueError, RecursionError):
+                    report = None
+                    invalid = True
+            record["regression_report"] = None if report is None else report["tests"]
+            record["regression_diagnostic"] = "" if report is None else report["diagnostic"]
             record["regression_report_invalid"] = invalid
         output.seek(0, os.SEEK_END)
         output.seek(max(0, output.tell() - 8192))
@@ -218,7 +222,7 @@ def test_candidate(branch, command, evidence, timeout, state, *, env=None, regre
                 raise ValueError("Keep evidence outside the worktree and Git metadata.")
         if evidence.exists():
             raise ValueError("Use a new evidence path for each test run.")
-        cwd = Path.cwd() if regression is None else Path(regression["sandbox"])
+        cwd = Path.cwd() if regression is None else Path(regression["sandbox"]).parent
         options = {} if regression is None else {"capture_regression": True}
         attempt.update(run_process(command, cwd, timeout, show_output=True, env=env, **options))
         after = snapshot()

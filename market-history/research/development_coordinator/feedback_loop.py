@@ -6,6 +6,7 @@ import os
 import re
 import signal
 import stat
+import sys
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
@@ -56,8 +57,15 @@ def add_commands(commands):
 
 
 def recovery_plan(plan, root, common):
-    if not isinstance(plan, dict) or plan.keys() != {"fixtures", "test_ids", "approved_new_test_ids"}:
+    if not isinstance(plan, dict) or plan.keys() != {"fixtures", "test_ids", "approved_new_test_ids", "observer"}:
         raise ValueError("Invalid recovery plan fields.")
+    observer = plan["observer"]
+    if not isinstance(observer, str) or not observer.strip() or "\0" in observer or len(observer) > 32768:
+        raise ValueError("Supply pinned Python source for the operator regression observer.")
+    try:
+        compile(observer, "<operator regression observer>", "exec")
+    except SyntaxError as error:
+        raise ValueError("Invalid operator regression observer source.") from error
     for key in ("test_ids", "approved_new_test_ids"):
         ids = plan[key]
         if (not isinstance(ids, list)
@@ -144,7 +152,7 @@ def start(args):
     c.write_record(evidence / "workflow-checks.json", checks, exclusive=True)
     if plan is not None:
         c.write_record(evidence / "recovery-plan.json", plan, exclusive=True)
-    return dict(version=4 if plan is not None else 3, recovery=plan, workflow_checks=checks,
+    return dict(version=5 if plan is not None else 3, recovery=plan, workflow_checks=checks,
                 run_id=uuid4().hex, status="RUNNING", phase="baseline" if plan is not None else "implement",
                 issue=issue, issue_url=url, branch=args.branch, base=args.base, head=args.base,
                 approval_profile=profile, trusted_runtime=trusted_runtime,
@@ -166,6 +174,8 @@ def validate(state, run):
             run.get("recovery") is None
             or load(Path(run["evidence"]) / "recovery-plan.json") != run["recovery"]):
         raise Stop("permission", "Original recovery approval changed.")
+    if run.get("recovery") is not None and run["version"] < 5:
+        raise Stop("evidence", "Start a new recovery run with an operator regression observer.")
     profile = run.get("approval_profile", "agent")
     if profile == "coordinator-self-development":
         scope.require_isolated_runtime(root, run["base"])
@@ -323,6 +333,10 @@ def sandbox_command(run, evidence, result, argv, work, commit, fixtures):
     private_paths = [str(root / ".git"), str(evidence / "issue.json")]
     if run.get("recovery") is not None:
         private_paths.extend(item["source"] for item in run["recovery"]["fixtures"].values() if item)
+    canary = work.parent / "outside-workspace"
+    if run.get("recovery") is not None:
+        canary.write_text("sandbox read check\n")
+        private_paths.append(str(canary))
     probe = c.run_process(prefix + ["/bin/sh", "-c",
                                     'test ! -w . || exit 1; for path; do test ! -r "$path" || exit 1; done',
                                     "probe", *private_paths],
@@ -416,6 +430,19 @@ def recovered_receipt(records, entry, current):
     return c.verify_test_receipt(latest, receipt, current)
 
 
+def observer_command(plan, worker):
+    # Only the pinned operator code runs here. The worker command retains the
+    # existing sandbox and environment scrub.
+    source = plan["observer"]
+    wrapper = (
+        "import os as _observer_os\n"
+        "_observer_os.set_inheritable(int(_observer_os.environ['COORDINATOR_REPORT_FD']), False)\n"
+        "del _observer_os\n"
+        f"exec(compile({source!r}, '<operator regression observer>', 'exec'))"
+    )
+    return [sys.executable, "-I", "-S", "-B", "-c", wrapper, *worker]
+
+
 def recovery_test(state, run, evidence, result, side):
     records = state / "baseline" if side == "BASE" else state
     records.mkdir(mode=0o700, exist_ok=True)
@@ -449,7 +476,8 @@ def recovery_test(state, run, evidence, result, side):
         with TemporaryDirectory(prefix="coordinator-recovery-", dir=scratch) as directory:
             work = Path(directory) / "sources"
             work.mkdir()
-            command, env = sandbox_command(run, evidence, result, run["test_argv"], work, commit, fixtures)
+            worker, env = sandbox_command(run, evidence, result, run["test_argv"], work, commit, fixtures)
+            command = observer_command(run["recovery"], worker)
             binding = dict(run_id=uuid4().hex, loop_id=run["run_id"], side=side, commit=commit,
                            fixtures=manifest, sandbox=str(work))
             entry = dict(binding=binding, command=command, status="pending",
@@ -481,37 +509,41 @@ def equivalent_regressions(base, head):
             == [part.replace(head["cwd"], "{sandbox}") for part in head["argv"]])
 
 
-def head_discovery_import(run, test, missing):
+def head_loader_failure(run, test, missing):
     base = run.get("baseline", {}).get("test")
-    if (not base or test["returncode"] == 127 or not test.get("regression")
+    if (not base or passed(test) or test["returncode"] == 127 or not test.get("regression")
             or not set(run["recovery"]["test_ids"]).intersection(missing)
             or base.get("regression", {}).get("commit") != run["base"]
             or test["regression"].get("commit") != run["head"]
             or recovery_verdict(run, {"test": base}, "BASE") is not None
             or not equivalent_regressions(base, test)):
         return None
-    _, marker, traceback = test["output_tail"].rpartition("Traceback (most recent call last):\n")
+    _, marker, traceback = test.get("regression_diagnostic", "").rpartition("Traceback (most recent call last):\n")
     if not marker:
         return None
-    error = re.search(r"(?m)^ModuleNotFoundError: No module named '([\w.]+)'$", traceback)
+    error = re.search(r"(?m)^(ModuleNotFoundError: No module named '([\w.]+)'|"
+                      r"(?:SyntaxError|IndentationError|TabError): .+)$", traceback)
     if not error:
         return None
-    frames = re.findall(r'(?m)^  File "([^"\n]+)", line \d+, in .*$', traceback[:error.start()])
+    frames = re.findall(r'(?m)^  File "([^"\n]+)", line (\d+)(?:, in .*)?$', traceback[:error.start()])
     if not frames:
         return None
-    path = Path(frames[-1])
-    sandbox = Path(test["cwd"])
+    filename, line = frames[-1]
+    path = Path(filename)
+    sandbox = Path(test["regression"]["sandbox"])
     if not path.is_relative_to(sandbox):
         return None
     source = path.relative_to(sandbox).as_posix()
-    if source in run["changed_files"]:
-        return dict(path=source, missing_module=error[1])
-    return None
+    if source not in run["changed_files"]:
+        return None
+    if error[2]:
+        return dict(path=source, missing_module=error[2])
+    return dict(path=source, line=int(line), error=error[1])
 
 
 def recovery_verdict(run, result, side):
     test = result["test"]
-    category = test_failure(test)
+    category = test_failure(dict(test, output_tail=test.get("regression_diagnostic", "")))
     report = test.get("regression_report")
     if category == "permission" or test["outcome"] in ("timeout", "launch_error"):
         return category
@@ -523,6 +555,8 @@ def recovery_verdict(run, result, side):
     invalid = test.get("regression_report_invalid") or any(
         status not in ("pass", "fail", "error", "skip", "permission", "environment", "data")
         for status in statuses)
+    if invalid:
+        return "evidence"
     if not isinstance(report, dict) or reported != expected:
         missing, unexpected = expected - reported, reported - expected
         result["discovery"] = dict(missing=sorted(missing), unexpected=sorted(unexpected))
@@ -530,23 +564,17 @@ def recovery_verdict(run, result, side):
             return "permission"
         if category == "data" or "data" in statuses:
             return "data"
-        if invalid:
-            return "evidence"
         if unexpected:
             return "discovery"
         if "environment" in statuses:
             return "environment"
         if "skip" in statuses:
             return "test"
-        if category == "environment":
-            cause = head_discovery_import(run, test, missing) if side == "HEAD" else None
-            if cause:
-                result["discovery"]["import_failure"] = cause
-                return "code"
-            return "environment"
-        return "discovery"
-    if invalid:
-        return "evidence"
+        cause = head_loader_failure(run, test, missing) if side == "HEAD" and missing else None
+        if cause:
+            result["discovery"]["import_failure"] = cause
+            return "code"
+        return "environment" if category == "environment" else "discovery"
     failed = any(status != "pass" for status in statuses)
     if failed == passed(test):
         return "evidence"
@@ -563,7 +591,7 @@ def baseline(state, run, evidence):
     category = result["failure_category"] = recovery_verdict(run, result, "BASE")
     if category:
         status = "BLOCKED_ENV" if category in ("environment", "data") else "BLOCKED"
-        raise Stop(category, "BASE regression failed: " + result["test"]["output_tail"], status)
+        raise Stop(category, "BASE regression failed: " + feedback_test_log(run, result), status)
     run["phase"] = "implement"
 
 
@@ -574,7 +602,7 @@ def regression(state, run, evidence, attempt):
         attempt["failure_category"] = category or (None if passed(attempt["diff_check"]) else "code")
         if category not in (None, "code"):
             status = "BLOCKED_ENV" if category in ("environment", "data") else "BLOCKED"
-            raise Stop(category, "HEAD regression blocked: " + attempt["test"]["output_tail"], status)
+            raise Stop(category, "HEAD regression blocked: " + feedback_test_log(run, attempt), status)
         run["phase"] = "review"
         return
     sandboxed_test(state, run, evidence, attempt, run["test_argv"])
@@ -597,6 +625,8 @@ def feedback_test_log(run, attempt):
         if "discovery" in attempt:
             return json.dumps(dict(failed_tests=failures, discovery=attempt["discovery"]))
         return json.dumps(failures)
+    if run.get("recovery") is not None:
+        return test.get("regression_diagnostic") or test["output_tail"]
     return test["output_tail"]
 
 
@@ -724,12 +754,15 @@ def verify_executions(state, run, attempt):
         raise Stop("evidence", "Independent reviewer execution or reply path mismatch.")
 
 
-def verify_check(state, current, result, argv):
+def verify_check(state, current, result, argv, *, recovery=None):
     test = c.verify_test_receipt(state / "latest-test.json", result["receipt"], current)
     probe_argv = result["test_sandbox"]["argv"]
     command = probe_argv[:probe_argv.index("--") + 1] + TEST_ENV + argv
+    if recovery is not None:
+        command = observer_command(recovery, command)
     if (test != result["test"] or test["argv"] != command
-            or not passed(result["test_sandbox"]) or not passed(test) or "Ran 0 tests" in test["output_tail"]):
+            or not passed(result["test_sandbox"]) or not passed(test)
+            or (recovery is None and "Ran 0 tests" in test["output_tail"])):
         raise Stop("evidence", "Pinned test, sandbox or successful receipt mismatch.")
     return test["run_id"]
 
@@ -737,7 +770,8 @@ def verify_check(state, current, result, argv):
 def verify_recovery(state, run, current, head):
     baseline_result = run["baseline"]
     baseline_checkout = dict(current, head=run["base"])
-    baseline_id = verify_check(state / "baseline", baseline_checkout, baseline_result, run["test_argv"])
+    baseline_id = verify_check(state / "baseline", baseline_checkout, baseline_result, run["test_argv"],
+                               recovery=run["recovery"])
     expected_fixtures = {
         path: approval["sha256"] for path, approval in run["recovery"]["fixtures"].items()
         if approval is not None
@@ -746,7 +780,7 @@ def verify_recovery(state, run, current, head):
         test = result["test"]
         binding = test["regression"]
         expected = dict(run_id=test["run_id"], loop_id=run["run_id"], side=side, commit=commit,
-                        fixtures=expected_fixtures, sandbox=test["cwd"])
+                        fixtures=expected_fixtures, sandbox=str(Path(test["cwd"]) / "sources"))
         launches = result["regression_launches"]
         if (binding != expected or recovery_verdict(run, result, side) is not None
                 or launches[-1]["binding"] != binding or launches[-1]["status"] != "completed"
@@ -772,7 +806,7 @@ def complete(state, run, evidence, attempt):
     if not paths or paths != run["changed_files"] or not set(paths) <= set(run["allowed_files"]):
         raise Stop("evidence", "Net candidate diff or scope mismatch.")
     c.git("diff", "--check", run["base"], run["head"])
-    acceptance_id = verify_check(state, current, attempt, run["test_argv"])
+    acceptance_id = verify_check(state, current, attempt, run["test_argv"], recovery=run.get("recovery"))
     baseline_id = verify_recovery(state, run, current, attempt) if run.get("recovery") is not None else None
     receipts = {}
     results = attempt.setdefault("workflow_results", {})

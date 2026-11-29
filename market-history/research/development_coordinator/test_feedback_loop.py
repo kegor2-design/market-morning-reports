@@ -401,7 +401,8 @@ class FeedbackLoopTest(unittest.TestCase):
 
 class RecoveryTest(unittest.TestCase):
     def plan(self, fixtures=None):
-        return dict(fixtures=fixtures or {}, test_ids=["prices.test_close"], approved_new_test_ids=[])
+        return dict(fixtures=fixtures or {}, test_ids=["prices.test_close"],
+                    approved_new_test_ids=[], observer="raise SystemExit(1)")
 
     def test_phase33_approved_csv_bytes_and_sha256(self):
         data = b"date,close\n2020-01-02,10\n"
@@ -468,7 +469,7 @@ class RecoveryTest(unittest.TestCase):
 
     def result(self, report, code=0, output=""):
         return dict(test=dict(outcome="failed" if code else "passed", returncode=code,
-                              output_tail=output, regression_report=report),
+                              output_tail=output, regression_diagnostic=output, regression_report=report),
                     diff_check=dict(outcome="passed", returncode=0))
 
     def test_phase33_exact_discovery_and_approved_additions(self):
@@ -504,28 +505,39 @@ class RecoveryTest(unittest.TestCase):
 
     def test_phase33_head_discovery_import_uses_real_regression_receipts(self):
         test_id = "test_prices.PriceTest.test_close"
-        harness = """
+        observer = """
 import json
-import unittest
+import os
+import subprocess
+import sys
 
-suite = unittest.defaultTestLoader.discover(".")
-result = unittest.TextTestRunner().run(suite)
-if result.wasSuccessful():
-    print("COORDINATOR_REGRESSION " + json.dumps({test_id: "pass"}))
-raise SystemExit(not result.wasSuccessful())
+# This fixture observer uses a controlled worker to exercise loader attribution.
+fd = int(os.environ.pop("COORDINATOR_REPORT_FD"))
+os.set_inheritable(fd, False)
+result = subprocess.run(sys.argv[1:], capture_output=True, text=True, close_fds=True)
+report = {} if result.returncode else {test_id: "pass"}
+os.write(fd, json.dumps(dict(tests=report, diagnostic=result.stderr)).encode())
+raise SystemExit(result.returncode)
 """
         manifest = {"data/KOSPI.csv": "0" * 64}
-        for changed_files, expected in ((["prices.py"], "code"), (["unrelated.py"], "environment")):
-            with self.subTest(changed_files=changed_files), TemporaryDirectory() as directory:
+        scenarios = [
+            ("import phase33_missing_dependency\n", ["prices.py"], "code"),
+            ("import phase33_missing_dependency\n", ["unrelated.py"], "environment"),
+            ("def broken(:\n", ["prices.py"], "code"),
+            ("def broken(:\n", ["unrelated.py"], "discovery"),
+        ]
+        for failure_source, changed_files, expected in scenarios:
+            with self.subTest(source=failure_source, changed_files=changed_files), TemporaryDirectory() as directory:
                 root = Path(directory).resolve()
                 state, evidence = root / "state", root / "evidence"
                 state.mkdir()
                 evidence.mkdir()
                 current = dict(head="base", branch="research/example", status="", worktree=str(root / "checkout"))
                 run = dict(base="base", head="base", worktree=current["worktree"], branch=current["branch"],
-                           test_argv=[sys.executable, "-B", "-c", f"test_id = {test_id!r}\n" + harness],
+                           test_argv=[sys.executable, "-B", "-m", "unittest", "discover"],
                            run_id="loop", deadline=time.time() + 30, changed_files=changed_files,
-                           recovery=dict(self.plan(manifest), test_ids=[test_id]))
+                           recovery=dict(self.plan(manifest), test_ids=[test_id],
+                                         observer=f"test_id = {test_id!r}\n" + observer))
 
                 def prepare(run, evidence, result, argv, work, commit, fixtures):
                     (work / "test_prices.py").write_text(
@@ -533,14 +545,11 @@ raise SystemExit(not result.wasSuccessful())
                         "class PriceTest(unittest.TestCase):\n"
                         "    def test_close(self):\n"
                         "        self.assertEqual(prices.close, 10)\n")
-                    source = "import phase33_missing_dependency\nclose = 10\n"
-                    if commit == "base":
-                        if "prices.py" in changed_files:
-                            source = "close = 10\n"
-                        else:
-                            (work / "phase33_missing_dependency.py").touch()
+                    source = "close = 10\n" if commit == "base" else failure_source
                     (work / "prices.py").write_text(source)
-                    return argv, {}
+                    return [sys.executable, "-B", "-c",
+                            "import os, subprocess, sys; os.chdir(sys.argv[1]); "
+                            "raise SystemExit(subprocess.call(sys.argv[2:]))", str(work), *argv], {}
 
                 with (patch.object(feedback_loop.c, "snapshot", side_effect=lambda: current.copy()),
                       patch.object(feedback_loop.c, "directory", return_value=root / "git"),
@@ -555,17 +564,92 @@ raise SystemExit(not result.wasSuccessful())
                     if expected == "code":
                         feedback_loop.regression(state, run, evidence, attempt)
                         self.assertEqual(run["phase"], "review")
-                        cause = dict(path="prices.py", missing_module="phase33_missing_dependency")
+                        cause = (dict(path="prices.py", missing_module="phase33_missing_dependency")
+                                 if failure_source.startswith("import") else
+                                 dict(path="prices.py", line=1, error="SyntaxError: invalid syntax"))
                         self.assertEqual(attempt["discovery"]["import_failure"], cause)
                         log = json.loads(feedback_loop.feedback_test_log(run, attempt))
                         self.assertEqual(log["discovery"]["import_failure"], cause)
                     else:
                         with self.assertRaises(feedback_loop.Stop) as failure:
                             feedback_loop.regression(state, run, evidence, attempt)
-                        self.assertEqual(failure.exception.status, "BLOCKED_ENV")
+                        self.assertEqual(failure.exception.status,
+                                         "BLOCKED_ENV" if expected == "environment" else "BLOCKED")
                     self.assertEqual(attempt["failure_category"], expected)
                     self.assertEqual(attempt["discovery"]["missing"], [test_id])
-                    self.assertIsNone(attempt["test"]["regression_report"])
+                    self.assertEqual(attempt["test"]["regression_report"], {})
+
+    def test_phase33_restores_and_consumes_approved_csvs_in_both_sandboxes(self):
+        observer = """
+import json
+import os
+import subprocess
+import sys
+
+fd = int(os.environ.pop("COORDINATOR_REPORT_FD"))
+os.set_inheritable(fd, False)
+result = subprocess.run(sys.argv[1:], capture_output=True, close_fds=True)
+tests = {}
+if result.returncode == 0:
+    actual = json.loads(result.stdout)
+    for market, expected in (("KOSPI", 10), ("KOSDAQ", 20)):
+        tests["prices." + market] = "pass" if actual[market] == expected else "fail"
+os.write(fd, json.dumps(dict(tests=tests, diagnostic="")).encode())
+raise SystemExit(not tests or "fail" in tests.values())
+"""
+        worker = b"""
+import csv
+import json
+from pathlib import Path
+
+prices = {}
+for market in ("KOSPI", "KOSDAQ"):
+    with Path("data", market + ".csv").open(newline="") as stream:
+        prices[market] = int(next(csv.DictReader(stream))["close"])
+print(json.dumps(prices))
+"""
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            state, evidence, private = (root / name for name in ("state", "evidence", "private"))
+            for path in (state, evidence, private):
+                path.mkdir(mode=0o700)
+            (evidence / "issue.json").write_text("{}")
+            approved = {}
+            for market, close in (("KOSPI", 10), ("KOSDAQ", 20)):
+                source = private / (market + ".csv")
+                data = f"date,close\n2020-01-02,{close}\n".encode()
+                source.write_bytes(data)
+                approved["data/" + source.name] = dict(source=str(source), sha256=hashlib.sha256(data).hexdigest())
+
+            checkout = dict(head="base", branch="research/example", status="", worktree=str(root / "checkout"))
+            plan = dict(self.plan(approved), test_ids=["prices.KOSPI", "prices.KOSDAQ"], observer=observer)
+            plan = feedback_loop.recovery_plan(plan, Path(checkout["worktree"]), root / "git")
+            run = dict(base="base", head="base", worktree=checkout["worktree"], branch=checkout["branch"],
+                       test_argv=["/usr/bin/python3", "-I", "-B", "prices.py"], run_id="loop",
+                       started_at=time.time(), deadline=time.time() + 60, allowed_files=["prices.py"],
+                       test_inputs=[], recovery=plan)
+            with (patch.object(feedback_loop.c, "snapshot", side_effect=lambda: checkout.copy()),
+                  patch.object(feedback_loop.c, "directory", return_value=root / "git"),
+                  patch.object(feedback_loop.c, "dispatch_scratch", return_value=root),
+                  patch.object(feedback_loop.scope, "source_modes", create=True),
+                  patch.object(feedback_loop.scope, "git_bytes", create=True, return_value=worker)):
+                feedback_loop.baseline(state, run, evidence)
+                checkout["head"] = run["head"] = "head"
+                head = dict(diff_check=dict(outcome="passed", returncode=0))
+                feedback_loop.regression(state, run, evidence, head)
+                baseline_id = feedback_loop.verify_recovery(state, run, checkout, head)
+                feedback_loop.verify_check(state, checkout, head, run["test_argv"], recovery=plan)
+
+            baseline = run["baseline"]
+            self.assertEqual(baseline_id, baseline["test"]["run_id"])
+            self.assertNotEqual(baseline["test"]["cwd"], head["test"]["cwd"])
+            for result in (baseline, head):
+                self.assertEqual(result["test"]["regression_report"],
+                                 {"prices.KOSPI": "pass", "prices.KOSDAQ": "pass"})
+                self.assertEqual(result["test"]["regression"]["fixtures"],
+                                 {name: item["sha256"] for name, item in approved.items()})
+                self.assertEqual([entry["outcome"] for entry in result["recovery_history"]],
+                                 ["verified", "verified"])
 
     def test_phase33_requires_independent_equivalent_receipts(self):
         run = dict(recovery=self.plan(), run_id="loop", base="base", head="head",
@@ -574,7 +658,7 @@ raise SystemExit(not result.wasSuccessful())
             sandbox = "/" + side
             result = self.result({"prices.test_close": "pass"})
             binding = dict(run_id=side, loop_id="loop", side=side, commit=commit,
-                           fixtures={}, sandbox=sandbox)
+                           fixtures={}, sandbox=sandbox + "/sources")
             result["test"].update(run_id=side, cwd=sandbox, argv=["runner", sandbox, "tests"],
                                   started_at=start, finished_at=start + 1, regression=binding)
             result["regression_launches"] = [dict(binding=binding, status="completed")]
@@ -593,7 +677,7 @@ raise SystemExit(not result.wasSuccessful())
     def test_phase33_interrupted_resume_and_completed_receipt_reuse(self):
         state, evidence = Path("/state"), Path("/evidence")
         run = dict(base="base", head="base", worktree="/candidate", branch="research/example",
-                   test_argv=["tests"], run_id="loop", deadline=time.time() + 10)
+                   test_argv=["tests"], run_id="loop", deadline=time.time() + 10, recovery=self.plan())
         result = {}
         current = dict(head="base", branch=run["branch"], status="")
         test = self.result({"prices.test_close": "pass"})["test"]

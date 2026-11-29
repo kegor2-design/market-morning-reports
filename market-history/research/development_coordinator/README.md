@@ -462,7 +462,8 @@ has no approval. Use an empty `fixtures` object for a suite without CSV inputs.
     "data/KOSDAQ.csv": null
   },
   "test_ids": ["tests.test_prices.PriceTest.test_close"],
-  "approved_new_test_ids": []
+  "approved_new_test_ids": [],
+  "observer": "raise SystemExit(1)"
 }
 ```
 
@@ -473,22 +474,41 @@ read-only regression sandbox. Choose fixture destinations that match the
 suite's repository-relative paths. Fixture recovery is limited to one KOSPI
 and one KOSDAQ CSV. Existing PIT and workflow checks still apply.
 
-Use the same pinned `--test-argv` on both revisions. The operator-selected
-regression harness must emit one newline-terminated
-`COORDINATOR_REGRESSION {"test.id":"pass"}` line on stdout, listing every
-executed ID exactly once. Supported values are `pass`, `fail`, `error`, `skip`,
-`permission`, `environment` and `data`. The exit status must agree with the
-report. The harness is responsible for reporting actual test execution and
-should be reviewed independently of the candidate. BASE must pass the
-original IDs before implementation runs. HEAD must execute the original
-IDs plus every approved addition. A valid HEAD code failure enters the
-existing review and revision loop. A BASE failure blocks model calls.
-When HEAD misses original test IDs because a changed source file imports a
-missing module, the loop can route that failure to review using a passing,
-independent BASE run with the same command and fixture hashes and a HEAD
-traceback pointing to the changed import. The discovery record keeps the
-missing IDs, changed path and module name. HEAD still needs a passing report
-with the exact approved IDs before acceptance.
+Use the same pinned `--test-argv` worker command on both revisions. Replace
+the example's blocking `observer` with reviewed Python source from the operator.
+The coordinator runs this source as a trusted extension, outside the worker
+sandbox, with isolated Python imports and a private working directory. The
+observer receives the complete sandboxed worker argv in `sys.argv[1:]`. It must
+launch workers using that prefix, keep candidate imports and execution inside
+the sandbox, and apply independent assertions to observed behavior. A worker
+summary, test ID claim or successful worker exit alone provides insufficient
+evidence. The observer must preserve the loop's filesystem, network, PIT and
+cost restrictions.
+
+The coordinator gives only the observer a report descriptor through
+`COORDINATOR_REPORT_FD`. The coordinator marks
+the descriptor non-inheritable before running the observer code. The observer
+must remove the variable before launching a worker with `close_fds=True` and
+captured worker output. It writes one UTF-8 JSON object to the descriptor
+with `tests` mapping independently observed IDs to outcomes and `diagnostic`
+containing independently attributed loader evidence or an empty string.
+Worker stdout and stderr cannot supply this record. For example, after checking
+a worker's observed result, an observer can record
+`{"tests":{"tests.test_prices.PriceTest.test_close":"pass"},"diagnostic":""}`.
+Allowed outcomes are `pass`, `fail`, `error`, `skip`, `permission`,
+`environment` and `data`. The observer's exit status must agree with the
+outcomes.
+
+BASE must pass the original IDs before implementation runs. HEAD must execute
+the original IDs plus every approved addition. A HEAD code failure enters the
+existing review and revision loop. A BASE failure blocks model calls. If HEAD
+misses an original ID, a trusted loader diagnostic pointing to a changed
+source file can route a missing import or syntax error to review. This requires
+a passing, independent BASE run with the same worker command and fixture hashes.
+The discovery record keeps the missing IDs and the attributed source location
+or missing module. HEAD still needs a passing result for the exact approved IDs
+before acceptance. Existing recovery checkpoints created with the stdout
+protocol require a fresh operator-approved run.
 
 Evidence includes the original approval, per-source digest decisions, exact
 test IDs and outcomes, independent execution receipts, and launch history.
@@ -499,3 +519,14 @@ source can be retried once via `loop-resume` within the original deadline.
 Missing approval, incorrect hashes, unapproved test IDs, unresolved discovery
 mismatches, skips and permission failures block the run. The legacy invocation
 remains available for operators without a pinned recovery plan.
+
+
+Phase 3.3 adds two regression IDs. Include them in the operator-approved
+HEAD additions when running against the previous baseline.
+
+- `test_coordinator.RegressionReportTest.test_phase33_stdout_cannot_supply_observer_evidence`
+- `test_feedback_loop.RecoveryTest.test_phase33_restores_and_consumes_approved_csvs_in_both_sandboxes`
+
+The CSV integration test needs the local Codex sandbox and kernel support
+for its namespace isolation. It uses temporary synthetic CSVs and exercises
+both receipt paths with local sandbox launches.
