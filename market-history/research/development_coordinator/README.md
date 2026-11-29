@@ -517,6 +517,10 @@ checks distinct receipts, equivalent sandbox commands and environments,
 matching fixture hashes, and the required CSV checks on each side. A
 HEAD assertion failure or a loader failure attributed to changed code
 against a passing equivalent BASE enters the existing Reviewer loop.
+When unittest reports a synthetic `unittest.loader._FailedTest.*` error
+in place of missing original IDs, retain both in the discovery record.
+The independent changed-source attribution permits revision, and completion
+still requires an exact passing HEAD report with every approved ID.
 Unresolved discovery differences, missing evidence, environment and data
 failures, skips, and permission failures block acceptance.
 

@@ -607,12 +607,24 @@ def recovery_verdict(run, result, side):
         return "data"
     if "data" in statuses:
         return "data"
+    if kind in ("SyntaxError", "ModuleNotFoundError") and side == "HEAD":
+        # unittest can substitute loader errors for original tests it could
+        # not import. Ordinary unapproved IDs still block discovery.
+        failed_test_prefix = "unittest.loader._FailedTest."
+        loader_placeholders = (
+            missing.intersection(run["recovery"]["test_ids"])
+            and all(test_id.startswith(failed_test_prefix) and report[test_id] == "error"
+                    and all(part.isidentifier()
+                            for part in test_id[len(failed_test_prefix):].split("."))
+                    for test_id in unexpected)
+            and "environment" not in statuses and "skip" not in statuses
+        )
+        if (not unexpected or loader_placeholders) and loader_cause(run, test, diagnostic):
+            result["root_cause"] = diagnostic
+            return "code"
     if unexpected:
         return "discovery"
     if kind in ("SyntaxError", "ModuleNotFoundError"):
-        if side == "HEAD" and loader_cause(run, test, diagnostic):
-            result["root_cause"] = diagnostic
-            return "code"
         return "environment" if kind == "ModuleNotFoundError" else "discovery"
     if kind == "environment" or "environment" in statuses:
         return "environment"

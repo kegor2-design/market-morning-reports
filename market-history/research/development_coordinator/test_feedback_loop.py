@@ -505,16 +505,29 @@ class RecoveryTest(unittest.TestCase):
     def test_phase33_attributes_candidate_loader_errors_and_routes_to_review(self):
         run = dict(recovery=self.plan(), base="base", head="head", baseline=self.record("base"),
                    changed_files=["prices.py"])
+        placeholder = "unittest.loader._FailedTest.test_prices"
         for kind, unrelated in (("SyntaxError", "discovery"), ("ModuleNotFoundError", "environment")):
-            for outcomes in ({}, dict.fromkeys(self.plan()["test_ids"], "error")):
+            for outcomes in ({}, dict.fromkeys(self.plan()["test_ids"], "error"), {placeholder: "error"}):
                 with self.subTest(kind=kind, outcomes=outcomes):
                     result = self.record("head", 1, outcomes, dict(kind=kind, path="/head/sources/prices.py"))
                     with patch.object(feedback_loop, "recovery_test"):
                         feedback_loop.regression(Path("/state"), run, Path("/evidence"), result)
                     self.assertEqual((run["phase"], result["failure_category"]), ("review", "code"))
                     self.assertEqual(result["root_cause"]["kind"], kind)
+                    if placeholder in outcomes:
+                        self.assertEqual(result["discovery"], dict(missing=self.plan()["test_ids"],
+                                                                  unexpected=[placeholder]))
+                        result["reviewer"] = dict(decision="block", findings="Genuine code block")
+                        with self.assertRaisesRegex(feedback_loop.Stop, "Genuine code block"):
+                            feedback_loop.decide(Path("/state"), run, result)
                     result["test"]["observation"]["diagnostic"]["path"] = "/head/sources/other.py"
-                    self.assertEqual(feedback_loop.recovery_verdict(run, result, "HEAD"), unrelated)
+                    self.assertEqual(feedback_loop.recovery_verdict(run, result, "HEAD"),
+                                     "discovery" if placeholder in outcomes else unrelated)
+            for outcomes in ({placeholder: "pass"}, {placeholder: "error", "test_new.case": "error"},
+                             dict.fromkeys([*self.plan()["test_ids"], placeholder], "error")):
+                with self.subTest(kind=kind, unapproved=outcomes):
+                    result = self.record("head", 1, outcomes, dict(kind=kind, path="/head/sources/prices.py"))
+                    self.assertEqual(feedback_loop.recovery_verdict(run, result, "HEAD"), "discovery")
 
     def test_phase33_code_assertions_route_to_review(self):
         run = dict(recovery=self.plan())
