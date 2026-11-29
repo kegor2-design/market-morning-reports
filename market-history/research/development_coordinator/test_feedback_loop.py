@@ -1,3 +1,5 @@
+import hashlib
+import io
 import json
 import os
 import signal
@@ -5,7 +7,10 @@ import subprocess
 import sys
 import time
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import feedback_loop
 import test_coordinator as fixtures
@@ -392,6 +397,165 @@ class FeedbackLoopTest(unittest.TestCase):
         finally:
             candidate_gate.write_bytes(candidate_bytes)
 
+
+class RecoveryTest(unittest.TestCase):
+    def plan(self, fixtures=None):
+        return dict(fixtures=fixtures or {}, test_ids=["prices.test_close"], approved_new_test_ids=[])
+
+    def test_phase33_approved_csv_bytes_and_sha256(self):
+        data = b"date,close\n2020-01-02,10\n"
+        digest = hashlib.sha256(data).hexdigest()
+        directory = SimpleNamespace(st_dev=1, st_ino=2, st_mode=0o40700, st_uid=os.getuid())
+        file = SimpleNamespace(st_mode=0o100600, st_uid=os.getuid(), st_nlink=1, st_size=len(data))
+        root = Path("/candidate")
+        for market in ("KOSPI", "KOSDAQ"):
+            name = f"data/{market}.csv"
+            source = f"/private/{market}.csv"
+            for approved, verdict in ((digest, "verified"), ("0" * 64, "mismatch")):
+                with self.subTest(market=market, verdict=verdict):
+                    history = []
+                    stream = io.BytesIO(data)
+                    stream.fileno = lambda: 4
+                    plan = self.plan({name: dict(source=source, sha256=approved)})
+                    run = dict(worktree=str(root), recovery=plan)
+                    with (patch.object(feedback_loop.c, "directory", return_value=root / ".git"),
+                          patch.object(Path, "stat", return_value=directory),
+                          patch.object(Path, "resolve", autospec=True, side_effect=lambda path: path),
+                          patch.object(feedback_loop.os, "open", side_effect=[3, 4]) as opened,
+                          patch.object(feedback_loop.os, "fstat", side_effect=[directory, file]),
+                          patch.object(feedback_loop.os, "fdopen", return_value=stream),
+                          patch.object(feedback_loop.os, "close")):
+                        if verdict == "verified":
+                            self.assertEqual(feedback_loop.approved_fixtures(run, history),
+                                             ({name: data}, {name: digest}))
+                        else:
+                            with self.assertRaisesRegex(feedback_loop.Stop, "SHA256 mismatch") as failure:
+                                feedback_loop.approved_fixtures(run, history)
+                            self.assertFalse(failure.exception.retryable)
+                        self.assertEqual(opened.call_args.kwargs["dir_fd"], 3)
+                        self.assertTrue(opened.call_args.args[1] & os.O_NOFOLLOW)
+                    self.assertEqual(history[0]["outcome"], verdict)
+                    self.assertEqual(history[0]["actual_sha256"], digest)
+
+    def test_phase33_missing_csv_without_approval(self):
+        history = []
+        run = dict(worktree="/candidate", recovery=self.plan({"data/KOSPI.csv": None}))
+        with (patch.object(feedback_loop.c, "directory", return_value=Path("/git")),
+              patch.object(feedback_loop.os, "open") as opened,
+              self.assertRaisesRegex(feedback_loop.Stop, "No approved source") as failure):
+            feedback_loop.approved_fixtures(run, history)
+        opened.assert_not_called()
+        self.assertEqual((failure.exception.category, history[0]["outcome"]), ("data", "missing"))
+
+    def test_phase33_permission_and_unauthorized_destination(self):
+        for target in ("../KOSPI.csv", "/KOSPI.csv", "code.py", "data/.git/KOSPI.csv"):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                feedback_loop.recovery_plan(self.plan({target: None}), Path("/candidate"), Path("/git"))
+        plan = self.plan({"KOSPI.csv": dict(source="/candidate/KOSPI.csv", sha256="0" * 64)})
+        with self.assertRaisesRegex(ValueError, "external CSV"):
+            feedback_loop.recovery_plan(plan, Path("/candidate"), Path("/git"))
+        plan["fixtures"]["KOSPI.csv"]["source"] = "/public/KOSPI.csv"
+        directory = SimpleNamespace(st_uid=os.getuid(), st_mode=0o40755)
+        with (patch.object(feedback_loop.c, "directory", return_value=Path("/git")),
+              patch.object(Path, "stat", return_value=directory),
+              patch.object(Path, "resolve", autospec=True, side_effect=lambda path: path),
+              patch.object(feedback_loop.os, "open") as opened,
+              self.assertRaises(feedback_loop.Stop) as failure):
+            feedback_loop.approved_fixtures(dict(worktree="/candidate", recovery=plan), [])
+        opened.assert_not_called()
+        self.assertEqual(failure.exception.category, "permission")
+
+    def result(self, report, code=0, output=""):
+        return dict(test=dict(outcome="failed" if code else "passed", returncode=code,
+                              output_tail=output, regression_report=report),
+                    diff_check=dict(outcome="passed", returncode=0))
+
+    def test_phase33_exact_discovery_and_approved_additions(self):
+        plan = self.plan()
+        run = dict(recovery=plan)
+        result = self.result({"prices.test_renamed": "pass"})
+        self.assertEqual(feedback_loop.recovery_verdict(run, result, "HEAD"), "discovery")
+        self.assertEqual(result["discovery"], dict(missing=["prices.test_close"],
+                                                   unexpected=["prices.test_renamed"]))
+        plan["approved_new_test_ids"] = ["prices.test_new"]
+        self.assertIsNone(feedback_loop.recovery_verdict(
+            run, self.result({"prices.test_close": "pass"}), "BASE"))
+        self.assertIsNone(feedback_loop.recovery_verdict(
+            run, self.result({"prices.test_close": "pass", "prices.test_new": "pass"}), "HEAD"))
+        self.assertEqual(feedback_loop.recovery_verdict(
+            run, self.result({"prices.test_close": "pass", "prices.test_new": "skip"}, 1), "HEAD"), "test")
+
+    def test_phase33_head_code_routes_to_review_and_environment_blocks(self):
+        run = dict(recovery=self.plan())
+        for test_status, category in (("fail", "code"), ("environment", "environment"),
+                                      ("permission", "permission"), ("data", "data")):
+            with self.subTest(status=test_status):
+                result = self.result({"prices.test_close": test_status}, 1)
+                with patch.object(feedback_loop, "recovery_test"):
+                    if category == "code":
+                        feedback_loop.regression(Path("/state"), run, Path("/evidence"), result)
+                        self.assertEqual(run["phase"], "review")
+                    else:
+                        with self.assertRaises(feedback_loop.Stop) as failure:
+                            feedback_loop.regression(Path("/state"), run, Path("/evidence"), result)
+                        self.assertEqual(failure.exception.category, category)
+                self.assertEqual(result["failure_category"], category)
+
+    def test_phase33_requires_independent_equivalent_receipts(self):
+        run = dict(recovery=self.plan(), run_id="loop", base="base", head="head",
+                   started_at=1, deadline=10, test_argv=["tests"])
+        def receipt(side, commit, start):
+            sandbox = "/" + side
+            result = self.result({"prices.test_close": "pass"})
+            binding = dict(run_id=side, loop_id="loop", side=side, commit=commit,
+                           fixtures={}, sandbox=sandbox)
+            result["test"].update(run_id=side, cwd=sandbox, argv=["runner", sandbox, "tests"],
+                                  started_at=start, finished_at=start + 1, regression=binding)
+            result["regression_launches"] = [dict(binding=binding, status="completed")]
+            return result
+
+        run["baseline"] = receipt("BASE", "base", 2)
+        head = receipt("HEAD", "head", 4)
+        with patch.object(feedback_loop, "verify_check", return_value="BASE") as verify:
+            self.assertEqual(feedback_loop.verify_recovery(Path("/state"), run, {"head": "head"}, head),
+                             "BASE")
+            self.assertEqual(verify.call_args.args[1], {"head": "base"})
+            head["test"]["argv"][-1] = "changed-tests"
+            with self.assertRaisesRegex(feedback_loop.Stop, "independent, equivalent"):
+                feedback_loop.verify_recovery(Path("/state"), run, {"head": "head"}, head)
+
+    def test_phase33_interrupted_resume_and_completed_receipt_reuse(self):
+        state, evidence = Path("/state"), Path("/evidence")
+        run = dict(base="base", head="base", worktree="/candidate", branch="research/example",
+                   test_argv=["tests"], run_id="loop", deadline=time.time() + 10)
+        result = {}
+        current = dict(head="base", branch=run["branch"], status="")
+        test = self.result({"prices.test_close": "pass"})["test"]
+        calls = [patch.object(feedback_loop.c, "snapshot", return_value=current),
+                 patch.object(feedback_loop.c, "directory", return_value=Path("/git")),
+                 patch.object(feedback_loop.c, "dispatch_scratch", return_value=Path("/scratch")),
+                 patch.object(feedback_loop.c, "write_record"),
+                 patch.object(Path, "mkdir"),
+                 patch.object(feedback_loop, "TemporaryDirectory"),
+                 patch.object(feedback_loop, "approved_fixtures", return_value=({}, {})),
+                 patch.object(feedback_loop, "sandbox_command", return_value=(["tests"], {}))]
+        with ExitStack() as stack:
+            for context in calls:
+                stack.enter_context(context)
+            feedback_loop.TemporaryDirectory.return_value.__enter__.return_value = "/sandbox"
+            execute = stack.enter_context(patch.object(feedback_loop.c, "test_candidate",
+                                                      side_effect=[KeyboardInterrupt, 0]))
+            stack.enter_context(patch.object(feedback_loop, "recovered_receipt",
+                                             side_effect=[None, test, test]))
+            with self.assertRaises(KeyboardInterrupt):
+                feedback_loop.recovery_test(state, run, evidence, result, "BASE")
+            self.assertEqual(result["regression_launches"][0]["status"], "interrupted")
+            run, result = json.loads(json.dumps([run, result]))
+            feedback_loop.recovery_test(state, run, evidence, result, "BASE")
+            feedback_loop.recovery_test(state, run, evidence, result, "BASE")
+        self.assertEqual(execute.call_count, 2)
+        self.assertEqual([entry["status"] for entry in result["regression_launches"]],
+                         ["interrupted", "completed"])
 
 if __name__ == "__main__":
     unittest.main()

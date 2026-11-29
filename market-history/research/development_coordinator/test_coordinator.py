@@ -680,5 +680,17 @@ class CoordinatorTest(unittest.TestCase):
         self.assertFalse(marker.exists())
 
 
+class RegressionReportTest(unittest.TestCase):
+    def test_phase33_report_survives_output_tail_and_rejects_duplicate_ids(self):
+        prefix = "COORDINATOR_REGRESSION "
+        for report, expected in (('{"test.original":"pass"}', {"test.original": "pass"}),
+                                 ('{"test.original":"pass","test.original":"fail"}', None)):
+            with self.subTest(report=report):
+                command = [sys.executable, "-B", "-c",
+                           f"print({prefix + report!r}); print('x' * 10000)"]
+                result = coordinator.run_process(command, Path.cwd(), 5, capture_regression=True)
+                self.assertEqual(result["regression_report"], expected)
+                self.assertNotIn(prefix, result["output_tail"])
+
 if __name__ == "__main__":
     unittest.main()

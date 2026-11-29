@@ -442,3 +442,54 @@ approval binding, dry-run behavior, allowed and forbidden modifications,
 traversal, symlinks, hard links, renames, unexpected and ignored files,
 partial failures and the manual candidate review path. A passing fixture
 suite supplies no evidence of live ChatGPT-backed dispatch.
+
+## Phase 3.3 regression recovery
+
+Pass `--recovery-plan /absolute/path/to/operator-plan.json` to the existing
+`loop` command. Create the plan independently of the issue and the candidate.
+The loop pins a private copy at start. An example plan shape follows. Replace
+the sample test IDs with the complete original suite and list each explicitly
+approved addition. Set a required fixture's value to `null` when its source
+has no approval. Use an empty `fixtures` object for a suite without CSV inputs.
+
+```json
+{
+  "fixtures": {
+    "data/KOSPI.csv": {
+      "source": "/private/operator-fixtures/KOSPI.csv",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "data/KOSDAQ.csv": null
+  },
+  "test_ids": ["tests.test_prices.PriceTest.test_close"],
+  "approved_new_test_ids": []
+}
+```
+
+Each approved source must be a canonical absolute CSV path in a private
+operator-owned directory outside the checkout and Git metadata. The loop checks
+the file type, ownership, size and exact SHA256 before copying bytes into each
+read-only regression sandbox. Choose fixture destinations that match the
+suite's repository-relative paths. Fixture recovery is limited to one KOSPI
+and one KOSDAQ CSV. Existing PIT and workflow checks still apply.
+
+Use the same pinned `--test-argv` on both revisions. The operator-selected
+regression harness must emit one newline-terminated
+`COORDINATOR_REGRESSION {"test.id":"pass"}` line on stdout, listing every
+executed ID exactly once. Supported values are `pass`, `fail`, `error`, `skip`,
+`permission`, `environment` and `data`. The exit status must agree with the
+report. The harness is responsible for reporting actual test execution and
+should be reviewed independently of the candidate. BASE must pass the
+original IDs before implementation runs. HEAD must execute the original
+IDs plus every approved addition. A valid HEAD code failure enters the
+existing review and revision loop. A BASE failure blocks model calls.
+
+Evidence includes the original approval, per-source digest decisions, exact
+test IDs and outcomes, independent execution receipts, and launch history.
+A completed receipt can be adopted after an interruption. A handled interrupt
+allows one replacement launch per regression. A crash with an ambiguous
+in-flight launch blocks to avoid duplicate execution. An unavailable approved
+source can be retried once via `loop-resume` within the original deadline.
+Missing approval, incorrect hashes, discovery mismatches, skips and permission
+failures block the run. The legacy invocation remains available for operators
+without a pinned recovery plan.

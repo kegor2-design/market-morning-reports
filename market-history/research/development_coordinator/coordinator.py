@@ -119,7 +119,14 @@ def positive_seconds(value):
     return value
 
 
-def run_process(argv, cwd, timeout, *, prompt=None, env=None, show_output=False):
+def regression_report_pairs(pairs):
+    report = dict(pairs)
+    if len(report) != len(pairs):
+        raise ValueError("Duplicate regression report key.")
+    return report
+
+
+def run_process(argv, cwd, timeout, *, prompt=None, env=None, show_output=False, capture_regression=False):
     """Spool output to disk and retain its tail, including on timeout."""
     record = {"argv": argv, "cwd": str(cwd), "started_at": time.time(),
               "timeout_seconds": timeout, "returncode": None}
@@ -151,6 +158,27 @@ def run_process(argv, cwd, timeout, *, prompt=None, env=None, show_output=False)
             output.seek(0)
             shutil.copyfileobj(output, sys.stdout.buffer)
             sys.stdout.buffer.flush()
+        if capture_regression:
+            # The operator's harness emits one report. Read bounded chunks so a
+            # candidate cannot force us to allocate an arbitrarily large line.
+            output.seek(0)
+            prefix = b"COORDINATOR_REGRESSION "
+            report = None
+            invalid = False
+            continued = False
+            while chunk := output.readline(1024 * 1024):
+                complete = chunk.endswith(b"\n")
+                if not continued and chunk.startswith(prefix):
+                    if report is not None or not complete:
+                        invalid = True
+                    else:
+                        try:
+                            report = json.loads(chunk[len(prefix):], object_pairs_hook=regression_report_pairs)
+                            invalid |= not isinstance(report, dict)
+                        except (ValueError, RecursionError):
+                            invalid = True
+                continued = not complete
+            record["regression_report"] = None if invalid else report
         output.seek(0, os.SEEK_END)
         output.seek(max(0, output.tell() - 8192))
         record["output_tail"] = output.read().decode("utf-8", errors="replace")
@@ -166,10 +194,12 @@ def exit_status(result):
     return code if code and code > 0 else 1
 
 
-def test_candidate(branch, command, evidence, timeout, state, *, env=None):
+def test_candidate(branch, command, evidence, timeout, state, *, env=None, regression=None):
     latest = state / "latest-test.json"
     attempt = {"run_id": uuid4().hex, "outcome": "unverified", "argv": command,
                "branch": branch, "cwd": str(Path.cwd())}
+    if regression is not None:
+        attempt.update(run_id=regression["run_id"], regression=regression)
     write_record(latest, attempt)  # Invalidate prior success even if interrupted.
     write_record(state / "latest-review.json", {
         "status": "BLOCKED", "reason": "New test attempt requires a completed review.",
@@ -187,12 +217,16 @@ def test_candidate(branch, command, evidence, timeout, state, *, env=None):
                 raise ValueError("Keep evidence outside the worktree and Git metadata.")
         if evidence.exists():
             raise ValueError("Use a new evidence path for each test run.")
-        attempt.update(run_process(command, Path.cwd(), timeout, show_output=True, env=env))
+        cwd = Path.cwd() if regression is None else Path(regression["sandbox"])
+        options = {} if regression is None else {"capture_regression": True}
+        attempt.update(run_process(command, cwd, timeout, show_output=True, env=env, **options))
         after = snapshot()
         attempt["after"] = after
         validate_checkout(after, branch)
         if before != after:
             raise ValueError("The worktree changed during verification.")
+        if regression is not None:
+            write_record(latest, attempt)
         write_record(evidence, attempt, exclusive=True)
     except ERRORS as error:
         attempt.update(outcome="unverified", error=str(error))
