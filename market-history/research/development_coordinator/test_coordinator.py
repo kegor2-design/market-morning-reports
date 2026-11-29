@@ -680,5 +680,58 @@ class CoordinatorTest(unittest.TestCase):
         self.assertFalse(marker.exists())
 
 
+class RegressionObservationTest(unittest.TestCase):
+    def test_phase33_candidate_stdout_and_worker_fd_cannot_supply_evidence(self):
+        import feedback_loop
+
+        payload = '{"tests":{"original":"pass"},"diagnostic":{}}'
+        worker = [
+            sys.executable, "-I", "-B", "-S", "-c",
+            "import os, sys; fd = int(sys.argv[1]); "
+            "assert 'COORDINATOR_REPORT_FD' not in os.environ; "
+            "assert not os.path.exists('/proc/self/fd/' + str(fd)); "
+            f"print({payload!r})",
+        ]
+        observer = (
+            "import subprocess, sys; "
+            "assert 'COORDINATOR_REPORT_FD' not in os.environ; "
+            "raise SystemExit(subprocess.call(sys.argv[1:] + [str(report_fd)], close_fds=True))"
+        )
+        command = feedback_loop.observer_command({"observer": observer}, worker)
+        result = coordinator.run_process(command, Path.cwd(), 5, observe_regression=True)
+        self.assertEqual(result["outcome"], "passed")
+        self.assertIn(payload, result["output_tail"])
+        self.assertIsNone(result["observation"])
+
+    def test_phase33_observer_report_rejects_duplicate_ids(self):
+        for report, expected in (('{"original":"pass"}', {"original": "pass"}),
+                                 ('{"original":"pass","original":"error"}', None)):
+            with self.subTest(report=report):
+                payload = '{"tests":' + report + ',"diagnostic":{}}'
+                program = ("import os; "
+                           f"os.write(int(os.environ['COORDINATOR_REPORT_FD']), {payload.encode()!r}); "
+                           "print('x' * 10000)")
+                result = coordinator.run_process(
+                    [sys.executable, "-I", "-B", "-S", "-c", program],
+                    Path.cwd(), 5, observe_regression=True)
+                observation = None if expected is None else dict(tests=expected, diagnostic={})
+                self.assertEqual(result["observation"], observation)
+                self.assertNotIn("original", result["output_tail"])
+
+    def test_phase33_manual_review_cannot_accept_legacy_test(self):
+        args = type("Args", (), dict(issue_url=coordinator.PHASE33_ISSUE, base=coordinator.PHASE33_BASE,
+                                     branch=BRANCH, decision="accept", notes="Reviewed", evidence=Path("receipt")))
+        current = dict(head="1" * 40, branch=BRANCH, status="")
+        with (patch.object(coordinator, "snapshot", return_value=current),
+              patch.object(coordinator, "git", return_value="commit"),
+              patch.object(coordinator.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)),
+              patch.object(coordinator, "verify_test_receipt", return_value={"run_id": "legacy"}),
+              patch.object(coordinator, "write_record") as record,
+              patch.object(Path, "exists", return_value=False),
+              self.assertRaisesRegex(ValueError, "independent BASE and HEAD")):
+            coordinator.review_candidate(args, Path("/state"))
+        self.assertEqual(record.call_args.args[1]["status"], "BLOCKED")
+
+
 if __name__ == "__main__":
     unittest.main()

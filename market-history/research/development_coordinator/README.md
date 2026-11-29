@@ -442,3 +442,111 @@ approval binding, dry-run behavior, allowed and forbidden modifications,
 traversal, symlinks, hard links, renames, unexpected and ignored files,
 partial failures and the manual candidate review path. A passing fixture
 suite supplies no evidence of live ChatGPT-backed dispatch.
+
+## Phase 3.3 regression recovery
+
+The recovery protocol extends `loop` with `--recovery-plan /path/to/plan.json`.
+Issue 17 requires the protocol for local completion and cannot use standalone
+manual acceptance. For this development attempt,
+keep the Phase 3.2B runtime pinned to
+`022024ff56b12453ecca9dcfff719922313dc555`. That runtime predates this option.
+The operator must verify this candidate from the trusted baseline and an
+independent executor, including the full BASE/HEAD regression evidence and a
+live sandbox CSV integration check. The new protocol is available once the
+recovery implementation is independently accepted as a trusted runtime.
+
+Supply the recovery plan from an operator-controlled location. The loop
+pins a private copy alongside the approved Issue and workflow checks. Use
+the original 350 IDs from independent discovery on Phase 3.2B and list
+every approved addition separately. The following example uses abbreviated
+IDs and a placeholder observer.
+
+```json
+{
+  "test_ids": ["test_prices.PriceTest.test_close"],
+  "approved_new_test_ids": [],
+  "fixtures": {
+    "data/KOSPI.csv": {
+      "source": "/private/operator-fixtures/KOSPI.csv",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "data/KOSDAQ.csv": null
+  },
+  "observer": "raise SystemExit(1)"
+}
+```
+
+Set a fixture's approval to `null` when its source is unavailable for
+approval. This blocks recovery. The approved source must be a canonical,
+absolute CSV path in a private operator-owned directory outside the worktree
+and Git metadata. The loop checks file type, owner, link count, size and
+SHA256 before staging the bytes at the approved relative path in each
+read-only sandbox. Phase 3.3 requires both market CSVs. For each revision,
+a coordinator-owned command reads and verifies those bytes through the
+same live sandbox profile before the full suite runs. The host resolves the
+Codex executable first. The sandbox worker still receives the original
+restricted PATH and network policy.
+
+The observer is reviewed, pinned Python source trusted by the operator.
+The coordinator starts it with isolated imports in a private directory. It
+receives the complete sandbox launcher and pinned worker command in
+`sys.argv[1:]`. Launch that argv with `close_fds=True` and captured output.
+Keep all candidate imports and execution in the sandbox. Independently
+observe the test outcomes, attribute failures, and verify consumption of
+each restored CSV. Worker stdout, worker-claimed IDs, and a successful
+worker exit alone are insufficient evidence. Keep fixture contents and other
+private inputs out of diagnostics and model feedback.
+
+Write exactly one UTF-8 JSON object to the observer's `report_fd`, which
+the coordinator removes from the environment and marks non-inheritable.
+The observer can use `os.write(report_fd, json.dumps(observation).encode())`.
+Include `tests`, mapping observed test IDs to `pass`, `fail`, `error`,
+`skip`, `permission`, `environment` or `data`, and `diagnostic`, an empty
+object on success. For a diagnosed failure, `diagnostic` can contain
+`kind`, `path`, and `detail`. Recognized kinds are `permission`,
+`environment`, `missing_csv`, `SyntaxError` and `ModuleNotFoundError`.
+For `missing_csv`, supply the failing CSV path. For a candidate loader
+failure, supply the independently attributed absolute sandbox source path.
+An otherwise passing report includes `fixture_tests`, mapping each restored
+path to the passing test ID observed consuming it. The observer must exit
+successfully only for a passing report.
+
+BASE must pass with the exact original IDs before implementation. HEAD must
+pass with the originals plus all explicitly approved additions. Completion
+checks distinct receipts, equivalent sandbox commands and environments,
+matching fixture hashes, and the required CSV checks on each side. A
+HEAD assertion failure or a loader failure attributed to changed code
+against a passing equivalent BASE enters the existing Reviewer loop.
+Unresolved discovery differences, missing evidence, environment and data
+failures, skips, and permission failures block acceptance.
+
+The checkpoint binds the regression launch to a revision, command and
+receipt. A completed receipt is reused on resume. An unavailable approved
+source or a confirmed interrupted launch may use the remaining attempt,
+within the original deadline. An ambiguous in-flight launch blocks without
+re-execution. Each revision regression allows at most two recovery attempts,
+including attempts interrupted during preparation. The original model-call
+and revision budgets still apply. Use durable private evidence storage when
+resuming across restarts.
+
+### New test IDs requiring explicit approval
+
+- `test_coordinator.RegressionObservationTest.test_phase33_candidate_stdout_and_worker_fd_cannot_supply_evidence`
+- `test_coordinator.RegressionObservationTest.test_phase33_manual_review_cannot_accept_legacy_test`
+- `test_coordinator.RegressionObservationTest.test_phase33_observer_report_rejects_duplicate_ids`
+- `test_feedback_loop.RecoveryTest.test_phase33_ambiguous_pending_launch_never_reexecutes`
+- `test_feedback_loop.RecoveryTest.test_phase33_attributes_candidate_loader_errors_and_routes_to_review`
+- `test_feedback_loop.RecoveryTest.test_phase33_classifies_complete_discovery_csv_errors_as_data`
+- `test_feedback_loop.RecoveryTest.test_phase33_code_assertions_route_to_review`
+- `test_feedback_loop.RecoveryTest.test_phase33_completion_rejects_legacy_checkpoint`
+- `test_feedback_loop.RecoveryTest.test_phase33_discovery_requires_exact_ids_and_approved_additions`
+- `test_feedback_loop.RecoveryTest.test_phase33_host_resolves_codex_before_scrubbing_worker_path`
+- `test_feedback_loop.RecoveryTest.test_phase33_interrupt_then_resume_once_without_duplicate_execution`
+- `test_feedback_loop.RecoveryTest.test_phase33_no_approval_and_unavailable_source`
+- `test_feedback_loop.RecoveryTest.test_phase33_recovers_both_exact_csvs_and_rejects_bad_hash`
+- `test_feedback_loop.RecoveryTest.test_phase33_rejects_unauthorized_csv_paths_and_source_permissions`
+- `test_feedback_loop.RecoveryTest.test_phase33_requires_both_independent_csv_checks_and_regressions`
+
+The focused tests exercise control flow and the observation channel. Final
+acceptance requires independent full regression and live kernel sandbox
+evidence in addition to these tests.

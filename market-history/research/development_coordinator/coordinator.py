@@ -12,7 +12,7 @@ import stat
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile, gettempdir, mkdtemp
 from uuid import uuid4
@@ -25,6 +25,8 @@ REPOSITORY = "kegor2-design/market-morning-reports"
 ISSUE_URL = rf"https://github\.com/{REPOSITORY}/issues/([1-9][0-9]*)"
 RESEARCH_BRANCH = r"research/[a-zA-Z0-9][a-zA-Z0-9._/-]*"
 SHA = r"[0-9a-f]{40}"
+PHASE33_ISSUE = f"https://github.com/{REPOSITORY}/issues/17"
+PHASE33_BASE = "022024ff56b12453ecca9dcfff719922313dc555"
 MAX_AGE_SECONDS = 3600
 ERRORS = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
 
@@ -119,16 +121,30 @@ def positive_seconds(value):
     return value
 
 
-def run_process(argv, cwd, timeout, *, prompt=None, env=None, show_output=False):
+def unique_json_pairs(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate JSON key.")
+    return result
+
+
+def run_process(argv, cwd, timeout, *, prompt=None, env=None, show_output=False,
+                observe_regression=False):
     """Spool output to disk and retain its tail, including on timeout."""
     record = {"argv": argv, "cwd": str(cwd), "started_at": time.time(),
               "timeout_seconds": timeout, "returncode": None}
     started = time.monotonic()
-    with TemporaryFile() as output:
+    with TemporaryFile() as output, (
+            TemporaryFile() if observe_regression else nullcontext()) as observation:
+        options = {}
+        if observation is not None:
+            fd = observation.fileno()
+            env = dict(env or {}, COORDINATOR_REPORT_FD=str(fd))
+            options["pass_fds"] = (fd,)
         try:
             with subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE,
                                   stdout=output, stderr=subprocess.STDOUT, env=env,
-                                  start_new_session=True) as proc:
+                                  start_new_session=True, **options) as proc:
                 try:
                     proc.communicate(input=prompt, timeout=timeout)
                 except BaseException:
@@ -151,6 +167,16 @@ def run_process(argv, cwd, timeout, *, prompt=None, env=None, show_output=False)
             output.seek(0)
             shutil.copyfileobj(output, sys.stdout.buffer)
             sys.stdout.buffer.flush()
+        if observation is not None:
+            observation.seek(0)
+            payload = observation.read(1024 * 1024 + 1)
+            record["observation"] = None
+            if payload and len(payload) <= 1024 * 1024:
+                try:
+                    record["observation"] = json.loads(
+                        payload.decode("utf-8"), object_pairs_hook=unique_json_pairs)
+                except (ValueError, RecursionError):
+                    pass
         output.seek(0, os.SEEK_END)
         output.seek(max(0, output.tell() - 8192))
         record["output_tail"] = output.read().decode("utf-8", errors="replace")
@@ -166,10 +192,12 @@ def exit_status(result):
     return code if code and code > 0 else 1
 
 
-def test_candidate(branch, command, evidence, timeout, state, *, env=None):
+def test_candidate(branch, command, evidence, timeout, state, *, env=None, regression=None):
     latest = state / "latest-test.json"
     attempt = {"run_id": uuid4().hex, "outcome": "unverified", "argv": command,
                "branch": branch, "cwd": str(Path.cwd())}
+    if regression is not None:
+        attempt.update(run_id=regression["id"], regression=regression)
     write_record(latest, attempt)  # Invalidate prior success even if interrupted.
     write_record(state / "latest-review.json", {
         "status": "BLOCKED", "reason": "New test attempt requires a completed review.",
@@ -187,12 +215,21 @@ def test_candidate(branch, command, evidence, timeout, state, *, env=None):
                 raise ValueError("Keep evidence outside the worktree and Git metadata.")
         if evidence.exists():
             raise ValueError("Use a new evidence path for each test run.")
-        attempt.update(run_process(command, Path.cwd(), timeout, show_output=True, env=env))
+        options = {}
+        cwd = Path.cwd()
+        if regression is not None:
+            cwd = Path(regression["workspace"]).parent
+            options["observe_regression"] = True
+        result = run_process(command, cwd, timeout, show_output=regression is None, env=env, **options)
         after = snapshot()
         attempt["after"] = after
         validate_checkout(after, branch)
         if before != after:
             raise ValueError("The worktree changed during verification.")
+        attempt.update(result)
+        if regression is not None:
+            # Publish only after the checkout checks. Resume can reconstruct the receipt.
+            write_record(latest, attempt)
         write_record(evidence, attempt, exclusive=True)
     except ERRORS as error:
         attempt.update(outcome="unverified", error=str(error))
@@ -268,7 +305,7 @@ def verify_test_receipt(latest, evidence, current):
     return test
 
 
-def review_candidate(args, state):
+def review_candidate(args, state, *, recovery_base_id=None):
     report = {"issue": args.issue_url, "branch": args.branch, "base": args.base,
               "decision": args.decision, "notes": args.notes, "reviewed_at": time.time(),
               "status": "BLOCKED"}
@@ -289,6 +326,16 @@ def review_candidate(args, state):
         test = verify_test_receipt(state / "latest-test.json", args.evidence, current)
         report["run_id"] = test["run_id"]
         if args.decision == "accept":
+            if recovery_base_id is None:
+                checkpoint = state / "feedback-loop.json"
+                recovery_run = json.loads(checkpoint.read_bytes()) if checkpoint.exists() else {}
+                if (args.issue_url == PHASE33_ISSUE
+                        or test.get("regression") is not None
+                        or recovery_run.get("recovery") is not None
+                        or recovery_run.get("version", 0) >= 4):
+                    raise ValueError("Use the recovery completion gate with independent BASE and HEAD evidence.")
+            else:
+                report["baseline_run_id"] = recovery_base_id
             if test["outcome"] != "passed" or test["returncode"] != 0:
                 raise ValueError("Fix failed tests before accepting the candidate.")
             verify_review_scope(state, args, current)

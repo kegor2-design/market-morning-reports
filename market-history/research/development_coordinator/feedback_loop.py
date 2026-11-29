@@ -1,12 +1,15 @@
 """Bounded implementation and independent review using the Phase 1.5 gates."""
 
+import hashlib
 import json
 import os
+import re
 import signal
 import stat
+import sys
 import time
 from pathlib import Path
-from tempfile import mkdtemp
+from tempfile import TemporaryDirectory, mkdtemp
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -18,15 +21,20 @@ import external_regression_gate as external_gate
 MAX_CALLS = 6
 MAX_SECONDS = 1800
 MAX_RETRIES = 2
+RECOVERY_VERSION = 4
+MAX_RECOVERY_ATTEMPTS = 2
+MAX_CSV_BYTES = 64 * 1024 * 1024
+MARKET_CSV = re.compile(r"(?:[a-z0-9_-]+/)*(kospi|kosdaq)[a-z0-9_-]*\.csv", re.I)
 CHECKPOINT = "feedback-loop.json"
 TEST_ENV = ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LANG=C.UTF-8", "PYTHONDONTWRITEBYTECODE=1"]
 
 
 class Stop(Exception):
-    def __init__(self, category, reason, status="BLOCKED"):
+    def __init__(self, category, reason, status="BLOCKED", *, retryable=False):
         super().__init__(reason)
         self.category = category
         self.status = status
+        self.retryable = retryable
 
 
 def add_commands(commands):
@@ -40,6 +48,7 @@ def add_commands(commands):
                    help="Pin a required completion check and JSON argv, or null for unavailable evidence.")
     p.add_argument("--test-input", dest="inputs", action="append", default=[],
                    help="Additional tracked Agent Python file for the regression sandbox.")
+    p.add_argument("--recovery-plan", type=Path, help="Pin operator-approved regression and CSV evidence.")
     p.add_argument("--timeout", type=c.positive_seconds, default=900)
     p.add_argument("--evidence-dir", type=Path, help="Existing private directory for durable receipts.")
     p.add_argument("--max-calls", type=c.positive_seconds, default=MAX_CALLS)
@@ -54,6 +63,60 @@ def load(path):
 
 def valid_argv(cmd):
     return isinstance(cmd, list) and bool(cmd) and all(isinstance(a, str) and a and "\0" not in a for a in cmd)
+
+
+def validate_plan(plan, root, common, *, phase33=False):
+    if not isinstance(plan, dict) or plan.keys() != {"test_ids", "approved_new_test_ids", "fixtures", "observer"}:
+        raise ValueError("Invalid recovery plan fields.")
+    for key in ("test_ids", "approved_new_test_ids"):
+        ids = plan[key]
+        if (not isinstance(ids, list)
+                or any(not isinstance(item, str) or not item.strip() or len(item) > 512 for item in ids)
+                or len(ids) != len(set(ids))):
+            raise ValueError(f"Invalid or duplicate test IDs in {key}.")
+    if (not plan["test_ids"] or set(plan["test_ids"]) & set(plan["approved_new_test_ids"])
+            or (phase33 and len(plan["test_ids"]) != 350)):
+        raise ValueError("Pin the original test IDs and list approved additions separately (350 original IDs for Phase 3.3).")
+    observer = plan["observer"]
+    if not isinstance(observer, str) or not observer.strip() or len(observer) > 32768 or "\0" in observer:
+        raise ValueError("Supply the operator's pinned Python observer source.")
+    try:
+        compile(observer, "<operator observer>", "exec")
+    except SyntaxError as error:
+        raise ValueError("Invalid operator observer source.") from error
+    fixtures = plan["fixtures"]
+    if not isinstance(fixtures, dict):
+        raise ValueError("Supply a CSV fixture mapping.")
+    markets = set()
+    for name, approval in fixtures.items():
+        match = MARKET_CSV.fullmatch(name)
+        if not match or match[1].lower() in markets:
+            raise ValueError(f"Invalid or duplicate market CSV destination: {name}")
+        markets.add(match[1].lower())
+        if approval is None:
+            continue
+        if (not isinstance(approval, dict) or approval.keys() != {"source", "sha256"}
+                or not isinstance(approval["source"], str) or not isinstance(approval["sha256"], str)
+                or not re.fullmatch("[0-9a-f]{64}", approval["sha256"])):
+            raise ValueError(f"Invalid CSV approval for {name}.")
+        source = Path(approval["source"])
+        if (not source.is_absolute() or str(source) != approval["source"]
+                or source.suffix.lower() != ".csv" or source.resolve() != source
+                or any(source.is_relative_to(path) for path in (root, common))):
+            raise ValueError(f"Use a canonical external CSV source for {name}.")
+    if phase33 and markets != {"kospi", "kosdaq"}:
+        raise ValueError("Phase 3.3 requires both KOSPI and KOSDAQ CSV destinations.")
+
+
+def require_recovery(run):
+    required = run["issue_url"] == c.PHASE33_ISSUE
+    has_plan = run.get("recovery") is not None
+    if required and run["base"] != c.PHASE33_BASE:
+        raise Stop("evidence", "Issue 17 requires its pinned Phase 3.2B baseline.")
+    if (required or has_plan or run["version"] >= RECOVERY_VERSION) and (
+            not has_plan or run["version"] != RECOVERY_VERSION):
+        raise Stop("evidence", "Start a new run with an operator-approved recovery plan.")
+    return has_plan
 
 
 def start(args):
@@ -88,6 +151,16 @@ def start(args):
                               Path(external_gate.__file__)))
     root, url, _, modes, scratch = c.prepare_dispatch(
         args, issue=issue, approval_profile=profile)
+    plan_path = getattr(args, "recovery_plan", None)
+    phase33 = url == c.PHASE33_ISSUE
+    if phase33 and args.base != c.PHASE33_BASE:
+        raise ValueError("Issue 17 requires its pinned Phase 3.2B baseline.")
+    if phase33 and plan_path is None:
+        raise ValueError("Phase 3.3 requires an operator-approved recovery plan.")
+    plan = None
+    if plan_path is not None:
+        plan = json.loads(plan_path.read_bytes(), object_pairs_hook=c.unique_json_pairs)
+        validate_plan(plan, root, c.directory("--git-common-dir"), phase33=phase33)
     parent = scratch
     if args.evidence_dir:
         parent = args.evidence_dir.resolve(strict=True)
@@ -98,7 +171,11 @@ def start(args):
     evidence = Path(mkdtemp(prefix="coordinator-feedback-", dir=parent))
     c.write_record(evidence / "issue.json", issue, exclusive=True)
     c.write_record(evidence / "workflow-checks.json", checks, exclusive=True)
-    return dict(version=3, workflow_checks=checks, run_id=uuid4().hex, status="RUNNING", phase="implement",
+    if plan is not None:
+        c.write_record(evidence / "recovery-plan.json", plan, exclusive=True)
+    return dict(version=RECOVERY_VERSION if plan is not None else 3, recovery=plan,
+                workflow_checks=checks, run_id=uuid4().hex, status="RUNNING",
+                phase="baseline" if plan is not None else "implement",
                 issue=issue, issue_url=url, branch=args.branch, base=args.base, head=args.base,
                 approval_profile=profile, trusted_runtime=trusted_runtime,
                 worktree=str(root), allowed_files=list(modes), test_inputs=sorted(set(args.inputs)),
@@ -115,6 +192,8 @@ def validate(state, run):
         raise Stop("permission", "Pinned task specification changed.")
     if run["version"] >= 2 and load(Path(run["evidence"]) / "workflow-checks.json") != run["workflow_checks"]:
         raise Stop("evidence", "Pinned workflow checks changed.")
+    if require_recovery(run) and load(Path(run["evidence"]) / "recovery-plan.json") != run["recovery"]:
+        raise Stop("permission", "Pinned recovery approval changed.")
     profile = run.get("approval_profile", "agent")
     if profile == "coordinator-self-development":
         scope.require_isolated_runtime(root, run["base"])
@@ -247,34 +326,341 @@ def verify_inputs(root, paths, head):
             raise Stop("environment", f"Missing or invalid pinned test input {name}: {error}", "BLOCKED_ENV") from error
 
 
+def sandbox_command(run, evidence, result, work, commit, fixtures):
+    root = Path(run["worktree"])
+    inputs = sorted(set(run["allowed_files"] + run["test_inputs"]))
+    verify_inputs(root, inputs, commit)
+    for name in inputs:
+        target = work / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(scope.git_bytes(root, "cat-file", "blob", commit + ":" + name))
+    for name, data in fixtures.items():
+        target = work / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as stream:
+            stream.write(data)
+    try:
+        exe, env, profile = c.sandbox_profile(work, writable=False)
+    except ValueError as error:
+        if str(error) == "Codex executable not found on PATH.":
+            raise Stop("environment", str(error), "BLOCKED_ENV") from error
+        raise
+    prefix = [exe, *profile, "sandbox", "-C", str(work), "-P", "agent_bridge", "--"]
+    private = [str(root / ".git"), str(evidence / "issue.json")]
+    if run.get("recovery") is not None:
+        canary = work.parent / "private-canary"
+        canary.write_text("private")
+        private.append(str(canary))
+        private.extend(item["source"] for item in run["recovery"]["fixtures"].values() if item)
+    probe = c.run_process(prefix + ["/bin/sh", "-c",
+                                    'test ! -w . || exit 1; for path; do test ! -r "$path" || exit 1; done',
+                                    "probe", *private], work, min(30, remaining(run)), env=env)
+    result["test_sandbox"] = probe
+    if not passed(probe):
+        if run.get("recovery") is not None and probe["outcome"] == "launch_error":
+            raise Stop("environment", "Could not launch the regression sandbox.", "BLOCKED_ENV")
+        raise Stop("permission", "Regression sandbox probe failed.")
+    return prefix, env
+
+
 def sandboxed_test(state, run, evidence, result, argv):
-    # Execute candidate code without the checkout, Git metadata, credentials or host environment.
     root = Path(run["worktree"])
     scratch = c.dispatch_scratch(root, c.directory("--git-common-dir"))
     work = Path(mkdtemp(prefix="coordinator-regression-", dir=scratch)) / "sources"
     work.mkdir()
-    inputs = sorted(set(run["allowed_files"] + run["test_inputs"]))
-    verify_inputs(root, inputs, run["head"])
-    for name in inputs:
-        target = work / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(scope.git_bytes(root, "cat-file", "blob", run["head"] + ":" + name))
-    exe, env, profile = c.sandbox_profile(work, writable=False)
-    prefix = [exe, *profile, "sandbox", "-C", str(work), "-P", "agent_bridge", "--"]
-    probe = c.run_process(prefix + ["/bin/sh", "-c",
-                                    'test ! -w . && test ! -r "$1" && test ! -r "$2"',
-                                    "probe", str(root / ".git"), str(evidence / "issue.json")],
-                          work, min(30, remaining(run)), env=env)
-    result["test_sandbox"] = probe
-    if probe["outcome"] != "passed":
-        raise Stop("permission", "Regression sandbox probe failed.")
+    prefix, env = sandbox_command(run, evidence, result, work, run["head"], {})
     command = prefix + TEST_ENV + argv
     receipt = evidence / (uuid4().hex + ".json")
     c.test_candidate(run["branch"], command, receipt, remaining(run), state, env=env)
     result.update(test=load(receipt), receipt=str(receipt))
 
 
+def approved_fixtures(run, result):
+    root = Path(run["worktree"])
+    common = c.directory("--git-common-dir")
+    payloads, manifest = {}, {}
+    history = result.setdefault("recovery_history", [])
+    for name, approval in sorted(run["recovery"]["fixtures"].items()):
+        event = dict(target=name, approval=approval, time=time.time(), outcome="missing")
+        history.append(event)
+        if approval is None:
+            raise Stop("data", f"No approved source for {name}.", "BLOCKED_ENV")
+        source = Path(approval["source"])
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        try:
+            parent = source.parent
+            if (parent.resolve() != parent or parent.is_relative_to(root)
+                    or parent.is_relative_to(common)):
+                raise Stop("permission", f"CSV source directory must be canonical and external: {name}")
+            parent_meta = parent.stat()
+            parent_fd = os.open(parent, flags | os.O_DIRECTORY)
+            try:
+                meta = os.fstat(parent_fd)
+                if (not os.path.samestat(meta, parent_meta) or meta.st_uid != os.getuid()
+                        or meta.st_mode & 0o077):
+                    raise Stop("permission", f"CSV source directory must be private and unchanged: {name}")
+                with os.fdopen(os.open(source.name, flags, dir_fd=parent_fd), "rb") as stream:
+                    meta = os.fstat(stream.fileno())
+                    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid()
+                            or meta.st_nlink != 1 or meta.st_size > MAX_CSV_BYTES):
+                        raise Stop("permission", f"Invalid CSV source file: {name}")
+                    data = stream.read(MAX_CSV_BYTES + 1)
+            finally:
+                os.close(parent_fd)
+        except FileNotFoundError as error:
+            raise Stop("data", f"Approved CSV source unavailable: {name}", "BLOCKED_ENV",
+                       retryable=True) from error
+        except (Stop, OSError):
+            event["outcome"] = "denied"
+            raise
+        digest = hashlib.sha256(data).hexdigest()
+        event.update(actual_sha256=digest, bytes=len(data))
+        if len(data) > MAX_CSV_BYTES or not data:
+            event["outcome"] = "invalid size"
+            raise Stop("data", f"Invalid CSV byte count for {name}.", "BLOCKED_ENV")
+        if digest != approval["sha256"]:
+            event["outcome"] = "mismatch"
+            raise Stop("data", f"SHA256 mismatch for {name}.", "BLOCKED_ENV")
+        event["outcome"] = "verified"
+        payloads[name], manifest[name] = data, digest
+    return payloads, manifest
+
+
+CSV_CHECK = (
+    "import hashlib, json, sys; from pathlib import Path; "
+    "expected = json.loads(sys.argv[1]); "
+    "actual = {p: hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in expected}; "
+    "raise SystemExit(actual != expected)"
+)
+
+
+def csv_command(prefix, manifest):
+    return prefix + TEST_ENV + ["/usr/bin/python3", "-I", "-B", "-S", "-c", CSV_CHECK,
+                                json.dumps(manifest, sort_keys=True)]
+
+
+def observer_command(plan, worker):
+    wrapper = (
+        "import os\n"
+        "report_fd = int(os.environ.pop('COORDINATOR_REPORT_FD'))\n"
+        "os.set_inheritable(report_fd, False)\n"
+        f"exec(compile({plan['observer']!r}, '<operator observer>', 'exec'))"
+    )
+    return [sys.executable, "-I", "-B", "-S", "-c", wrapper, *worker]
+
+
+def sandbox_prefix(probe):
+    argv = probe["argv"]
+    return argv[:argv.index("--") + 1]
+
+
+def recover_receipt(records, entry, current):
+    latest = records / "latest-test.json"
+    receipt = Path(entry["receipt"])
+    if not latest.exists():
+        return None
+    test = load(latest)
+    if test.get("run_id") != entry["binding"]["id"] or test.get("outcome") == "unverified":
+        return None
+    if test.get("regression") != entry["binding"] or test.get("argv") != entry["command"]:
+        raise Stop("evidence", "Regression execution binding changed.")
+    if not receipt.exists():
+        c.write_record(receipt, test, exclusive=True)
+    return c.verify_test_receipt(latest, receipt, current)
+
+
+def recovery_test(state, run, evidence, result, side):
+    records = state / "baseline" if side == "BASE" else state
+    records.mkdir(mode=0o700, exist_ok=True)
+    current = c.snapshot()
+    c.validate_checkout(current, run["branch"])
+    commit = run["base"] if side == "BASE" else run["head"]
+    if current["head"] != commit or current["head"] != run["head"]:
+        raise Stop("permission", "Checkout changed before regression.")
+    launches = result.setdefault("regression_launches", [])
+    if not launches or launches[-1]["status"] == "interrupted":
+        count = result.get("recovery_attempts", 0) + 1
+        if count > MAX_RECOVERY_ATTEMPTS:
+            raise Stop("budget", f"{side} recovery budget exhausted.")
+        result["recovery_attempts"] = count
+        c.write_record(state / CHECKPOINT, run)
+        try:
+            fixtures, manifest = approved_fixtures(run, result)
+        except Stop as error:
+            error.retryable = error.retryable and count < MAX_RECOVERY_ATTEMPTS
+            raise
+        if side == "HEAD" and manifest != run["baseline"]["test"]["regression"]["fixtures"]:
+            raise Stop("evidence", "BASE and HEAD CSV manifests differ.")
+        scratch = c.dispatch_scratch(Path(run["worktree"]), c.directory("--git-common-dir"))
+        with TemporaryDirectory(prefix="coordinator-recovery-", dir=scratch) as directory:
+            work = Path(directory) / "sources"
+            work.mkdir()
+            prefix, env = sandbox_command(run, evidence, result, work, commit, fixtures)
+            result["csv_check"] = None
+            if manifest:
+                # The trusted local command reads the restored bytes through the same read-only profile.
+                check = c.run_process(csv_command(prefix, manifest), work, remaining(run), env=env)
+                result["csv_check"] = check
+                if not passed(check):
+                    raise Stop("data", "Sandbox CSV integration check failed.", "BLOCKED_ENV")
+            command = observer_command(run["recovery"], prefix + TEST_ENV + run["test_argv"])
+            binding = dict(id=uuid4().hex, loop=run["run_id"], side=side, commit=commit,
+                           workspace=str(work), fixtures=manifest,
+                           environment=hashlib.sha256(json.dumps(env, sort_keys=True).encode()).hexdigest())
+            if side == "HEAD":
+                baseline = run["baseline"]["test"]
+                if (baseline["regression"]["environment"] != binding["environment"]
+                        or normalized_command(baseline["argv"], baseline["regression"]["workspace"])
+                        != normalized_command(command, binding["workspace"])):
+                    raise Stop("evidence", "BASE and HEAD sandbox configurations differ.")
+            receipt = evidence / f"{binding['id']}.json"
+            entry = dict(binding=binding, command=command, receipt=str(receipt), status="pending")
+            launches.append(entry)
+            c.write_record(state / CHECKPOINT, run)
+            try:
+                c.test_candidate(run["branch"], command, receipt, remaining(run),
+                                 records, env=env, regression=binding)
+            except KeyboardInterrupt:
+                if recover_receipt(records, entry, current) is None:
+                    entry["status"] = "interrupted"
+                    c.write_record(state / CHECKPOINT, run)
+                raise
+    entry = launches[-1]
+    test = recover_receipt(records, entry, current)
+    if test is None:
+        raise Stop("evidence", "Prior launch lacks a completed receipt or confirmed interruption.")
+    entry["status"] = "completed"
+    result.update(test=test, receipt=entry["receipt"])
+    c.write_record(state / CHECKPOINT, run)
+
+
+def normalized_command(argv, workspace):
+    return [arg.replace(json.dumps(workspace), '"{workspace}"') if arg.startswith(
+        "permissions.agent_bridge.filesystem=") else "{workspace}" if arg == workspace else arg
+            for arg in argv]
+
+
+def equivalent_regressions(base, head):
+    return (base["run_id"] != head["run_id"] and base["cwd"] != head["cwd"]
+            and base["finished_at"] <= head["started_at"]
+            and base["regression"]["fixtures"] == head["regression"]["fixtures"]
+            and base["regression"]["environment"] == head["regression"]["environment"]
+            and normalized_command(base["argv"], base["regression"]["workspace"])
+            == normalized_command(head["argv"], head["regression"]["workspace"]))
+
+
+def loader_cause(run, test, diagnostic):
+    baseline_result = run.get("baseline", {})
+    baseline = baseline_result.get("test")
+    if (not baseline or passed(test) or not passed(baseline)
+            or recovery_verdict(run, baseline_result, "BASE") is not None
+            or baseline["regression"]["commit"] != run["base"]
+            or test["regression"]["commit"] != run["head"]
+            or not equivalent_regressions(baseline, test)):
+        return None
+    path = Path(diagnostic.get("path", ""))
+    workspace = Path(test["regression"]["workspace"])
+    if path.is_relative_to(workspace) and path.relative_to(workspace).as_posix() in run["changed_files"]:
+        return diagnostic
+    return None
+
+
+def recovery_verdict(run, result, side):
+    test = result["test"]
+    if test["outcome"] == "launch_error" or test["returncode"] == 127:
+        return "environment"
+    if test["returncode"] == 126:
+        return "permission"
+    if test["outcome"] == "timeout":
+        return "test"
+    observation = test.get("observation")
+    required = {"tests", "diagnostic"}
+    if (not isinstance(observation, dict) or not required <= observation.keys()
+            or not observation.keys() <= required | {"fixture_tests"}):
+        return "evidence"
+    report, diagnostic = observation["tests"], observation["diagnostic"]
+    outcomes = ("pass", "fail", "error", "skip", "permission", "environment", "data")
+    if (not isinstance(report, dict) or any(value not in outcomes for value in report.values())
+            or not isinstance(diagnostic, dict)
+            or not diagnostic.keys() <= {"kind", "path", "detail"}
+            or any(not isinstance(value, str) or len(value) > 4096 for value in diagnostic.values())
+            or diagnostic.get("kind") not in (None, "permission", "environment", "missing_csv",
+                                              "SyntaxError", "ModuleNotFoundError")):
+        return "evidence"
+    expected = set(run["recovery"]["test_ids"])
+    if side == "HEAD":
+        expected.update(run["recovery"]["approved_new_test_ids"])
+    missing, unexpected = expected - report.keys(), report.keys() - expected
+    if missing or unexpected:
+        result["discovery"] = dict(missing=sorted(missing), unexpected=sorted(unexpected))
+    statuses = report.values()
+    kind = diagnostic.get("kind")
+    if passed(test) and (kind or any(status != "pass" for status in statuses)):
+        return "evidence"
+    if kind == "permission" or "permission" in statuses:
+        return "permission"
+    if kind == "missing_csv":
+        name = Path(diagnostic.get("path", "")).name
+        if not MARKET_CSV.fullmatch(name):
+            return "evidence"
+        result["root_cause"] = diagnostic
+        return "data"
+    if "data" in statuses:
+        return "data"
+    if unexpected:
+        return "discovery"
+    if kind in ("SyntaxError", "ModuleNotFoundError"):
+        if side == "HEAD" and loader_cause(run, test, diagnostic):
+            result["root_cause"] = diagnostic
+            return "code"
+        return "environment" if kind == "ModuleNotFoundError" else "discovery"
+    if kind == "environment" or "environment" in statuses:
+        return "environment"
+    if "skip" in statuses:
+        return "test"
+    if missing:
+        return "discovery"
+    failed = any(status != "pass" for status in statuses)
+    if not failed:
+        fixture_tests = observation.get("fixture_tests", {})
+        if (not isinstance(fixture_tests, dict)
+                or fixture_tests.keys() != run["recovery"]["fixtures"].keys()
+                or any(not isinstance(test_id, str) or report.get(test_id) != "pass"
+                       for test_id in fixture_tests.values())):
+            return "evidence"
+    if failed == passed(test):
+        return "evidence"
+    return "code" if failed else None
+
+
+def recovery_regression(state, run, evidence, result, side):
+    recovery_test(state, run, evidence, result, side)
+    category = recovery_verdict(run, result, side)
+    result["failure_category"] = category
+    if category and (side == "BASE" or category != "code"):
+        status = "BLOCKED_ENV" if category in ("environment", "data") else "BLOCKED"
+        raise Stop(category, f"{side} regression blocked: {feedback_test_log(result)}", status)
+
+
+def feedback_test_log(result):
+    test = result["test"]
+    if "regression" not in test:
+        return test["output_tail"]
+    report = test.get("observation")
+    if not isinstance(report, dict) or not isinstance(report.get("tests"), dict):
+        return test.get("error", "No valid independent observation.")
+    return json.dumps(dict(failed_tests={key: value for key, value in report["tests"].items()
+                                        if value != "pass"},
+                           diagnostic=report.get("diagnostic"), discovery=result.get("discovery")))
+
+
 def regression(state, run, evidence, attempt):
+    if run.get("recovery") is not None:
+        recovery_regression(state, run, evidence, attempt, "HEAD")
+        if not passed(attempt["diff_check"]):
+            attempt["failure_category"] = attempt["failure_category"] or "code"
+        run["phase"] = "review"
+        return
     sandboxed_test(state, run, evidence, attempt, run["test_argv"])
     test = attempt["test"]
     diff_error = "code" if attempt["diff_check"]["outcome"] != "passed" else None
@@ -297,7 +683,7 @@ def reviewer(state, run, evidence, attempt):
     test = attempt["test"]
     packet = dict(issue=run["issue"], candidate=run["head"], diff=diff.decode(),
                   test_argv=run["test_argv"], test_outcome=test["outcome"], returncode=test["returncode"],
-                  test_log=test["output_tail"], git_diff_check=attempt["diff_check"]["output_tail"],
+                  test_log=feedback_test_log(attempt), git_diff_check=attempt["diff_check"]["output_tail"],
                   failure_category=attempt["failure_category"])
     packet["coordinator_checks"] = [
         "candidate Git scope and blobs", "pinned acceptance receipt", "separate role executions and budgets",
@@ -359,7 +745,7 @@ def decide(state, run, attempt):
     if run["retries"] >= MAX_RETRIES:
         raise Stop(attempt["failure_category"] or "code", "Two revision attempts exhausted.", "FAILED")
     run["feedback"] = dict(reviewer=decision, test_argv=run["test_argv"], outcome=test["outcome"],
-                           returncode=test["returncode"], test_log=test["output_tail"],
+                           returncode=test["returncode"], test_log=feedback_test_log(attempt),
                            git_diff_check=attempt["diff_check"]["output_tail"],
                            failure_category=attempt["failure_category"])
     run["retries"] += 1
@@ -412,17 +798,56 @@ def verify_executions(state, run, attempt):
         raise Stop("evidence", "Independent reviewer execution or reply path mismatch.")
 
 
-def verify_check(state, current, result, argv):
+def verify_check(state, current, result, argv, *, recovery=None):
     test = c.verify_test_receipt(state / "latest-test.json", result["receipt"], current)
-    probe_argv = result["test_sandbox"]["argv"]
-    command = probe_argv[:probe_argv.index("--") + 1] + TEST_ENV + argv
+    command = sandbox_prefix(result["test_sandbox"]) + TEST_ENV + argv
+    if recovery is not None:
+        command = observer_command(recovery, command)
     if (test != result["test"] or test["argv"] != command
-            or not passed(result["test_sandbox"]) or not passed(test) or "Ran 0 tests" in test["output_tail"]):
+            or not passed(result["test_sandbox"]) or not passed(test)
+            or (recovery is None and "Ran 0 tests" in test["output_tail"])):
         raise Stop("evidence", "Pinned test, sandbox or successful receipt mismatch.")
     return test["run_id"]
 
 
+def verify_recovery(state, run, current, head):
+    plan = run["recovery"]
+    baseline = run["baseline"]
+    manifests = {name: approval["sha256"] for name, approval in plan["fixtures"].items() if approval}
+    if len(manifests) != len(plan["fixtures"]):
+        raise Stop("evidence", "Incomplete CSV approvals.")
+    baseline_id = verify_check(state / "baseline", dict(current, head=run["base"]),
+                               baseline, run["test_argv"], recovery=plan)
+    for side, commit, result in (("BASE", run["base"], baseline), ("HEAD", run["head"], head)):
+        test = result["test"]
+        binding = test.get("regression", {})
+        launches = result["regression_launches"]
+        if (binding.get("id") != test["run_id"] or binding.get("loop") != run["run_id"]
+                or binding.get("side") != side or binding.get("commit") != commit
+                or binding.get("workspace") != str(Path(test["cwd"]) / "sources")
+                or binding.get("fixtures") != manifests
+                or not launches or not len(launches) <= result["recovery_attempts"] <= MAX_RECOVERY_ATTEMPTS
+                or launches[-1] != dict(binding=binding, command=test["argv"],
+                                        receipt=result["receipt"], status="completed")
+                or any(entry["status"] != "interrupted" for entry in launches[:-1])
+                or not run["started_at"] <= test["started_at"] <= test["finished_at"] <= run["deadline"]
+                or recovery_verdict(run, result, side) is not None):
+            raise Stop("evidence", f"Invalid {side} recovery receipt.")
+        if manifests:
+            check = result.get("csv_check")
+            probe = result["test_sandbox"]
+            if (not check or not passed(check) or check["cwd"] != binding["workspace"]
+                    or check["argv"] != csv_command(sandbox_prefix(probe), manifests)
+                    or not run["started_at"] <= probe["started_at"] <= probe["finished_at"]
+                    <= check["started_at"] <= check["finished_at"] <= test["started_at"]):
+                raise Stop("evidence", f"Missing verified {side} sandbox CSV integration check.")
+    if not equivalent_regressions(baseline["test"], head["test"]):
+        raise Stop("evidence", "BASE and HEAD require independent, equivalent regression executions.")
+    return baseline_id
+
+
 def complete(state, run, evidence, attempt):
+    recovery = run["recovery"] if require_recovery(run) else None
     current = c.snapshot()
     c.validate_checkout(current, run["branch"])
     if current["head"] != run["head"] or attempt["head"] != run["head"]:
@@ -434,7 +859,8 @@ def complete(state, run, evidence, attempt):
     if not paths or paths != run["changed_files"] or not set(paths) <= set(run["allowed_files"]):
         raise Stop("evidence", "Net candidate diff or scope mismatch.")
     c.git("diff", "--check", run["base"], run["head"])
-    acceptance_id = verify_check(state, current, attempt, run["test_argv"])
+    acceptance_id = verify_check(state, current, attempt, run["test_argv"], recovery=recovery)
+    baseline_id = verify_recovery(state, run, current, attempt) if recovery is not None else None
     receipts = {}
     results = attempt.setdefault("workflow_results", {})
     for index, (name, argv) in enumerate(run.get("workflow_checks", {}).items()):
@@ -454,9 +880,14 @@ def complete(state, run, evidence, attempt):
         except (Stop, *c.ERRORS) as error:
             raise Stop("evidence", f"Workflow check {name}: {error}") from error
     validate(state, run)
-    c.review_candidate(args, state)
+    if baseline_id is None:
+        c.review_candidate(args, state)
+    else:
+        c.review_candidate(args, state, recovery_base_id=baseline_id)
     run["completion"] = dict(head=current["head"], changed_files=paths, acceptance_run_id=acceptance_id,
                              workflow_run_ids=receipts, review_call=run["calls"])
+    if baseline_id is not None:
+        run["completion"]["baseline_run_id"] = baseline_id
     run["status"] = "READY_FOR_PR"
 
 
@@ -469,6 +900,8 @@ def run(args, state):
         c.write_record(path, data, exclusive=True)
     else:
         data = load(path)
+        if data["status"] == "BLOCKED_ENV" and (data.get("cause") or {}).get("retryable"):
+            data.update(status="RUNNING", cause=None)
     evidence = Path(data["evidence"])
     if Path.cwd() != Path(data["worktree"]):
         raise ValueError("Resume from the original worktree root.")
@@ -492,7 +925,10 @@ def run(args, state):
                 c.validate_checkout(current, data["branch"])
                 if current["head"] != data["head"]:
                     raise Stop("permission", "Checkpoint SHA changed.")
-            if phase == "implement":
+            if phase == "baseline":
+                recovery_regression(state, data, evidence, data.setdefault("baseline", {}), "BASE")
+                data["phase"] = "implement"
+            elif phase == "implement":
                 implement(state, data, evidence, attempt)
             elif phase == "commit":
                 commit(state, data, attempt)
@@ -518,6 +954,8 @@ def run(args, state):
         category = error.category if isinstance(error, Stop) else (
             "evidence" if data["phase"] == "complete" else "permission")
         data["cause"] = dict(category=category, phase=data["phase"], reason=str(error))
+        if isinstance(error, Stop) and error.retryable:
+            data["cause"]["retryable"] = True
         c.write_record(path, data)
         c.write_record(state / "latest-review.json", dict(status="BLOCKED", reason=str(error),
                                                          run_id=data["run_id"]))
