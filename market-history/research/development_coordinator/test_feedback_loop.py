@@ -463,7 +463,7 @@ class RecoveryTest(unittest.TestCase):
             self.assertTrue(result["observation"]["worker"]["launched"])
 
     def test_phase33_false_pass_stdout_csv_access_and_zero_exit_is_rejected(self):
-        """Regression for the independent Reviewer's High false-PASS attack."""
+        # Regression for the independent Reviewer's High false-PASS attack.
         with TemporaryDirectory() as directory:
             work = Path(directory).resolve()
             (work / "KOSPI.csv").write_text("date,close\n2020-01-02,10\n")
