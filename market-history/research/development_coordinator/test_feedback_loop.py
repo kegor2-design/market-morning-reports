@@ -450,9 +450,10 @@ class RecoveryTest(unittest.TestCase):
             fixture.write_text("date,close\n2020-01-02,10\n")
             worker = [sys.executable, "-I", "-B", "-S", "-c",
                       "from pathlib import Path; Path('KOSPI.csv').read_bytes(); "
-                      "print('test_close (prices.PriceTest.test_close) ... ok')"]
+                      "print('test_close (prices.PriceTest.test_close) ... ok'); raise SystemExit(173)"]
             command = feedback_loop.observer_command(
-                worker, "run-id", "nonce", {"KOSPI.csv": "digest"}, work)
+                worker, "run-id", "nonce", {"KOSPI.csv": "digest"}, work,
+                ["prices.PriceTest.test_close"])
             result = feedback_loop.c.run_process(
                 command, work, 5, observe_regression=True)
             self.assertEqual(result["outcome"], "passed")
@@ -460,6 +461,57 @@ class RecoveryTest(unittest.TestCase):
                              {"prices.PriceTest.test_close": "pass"})
             self.assertEqual(result["observation"]["fixture_access"], ["KOSPI.csv"])
             self.assertTrue(result["observation"]["worker"]["launched"])
+
+    def test_phase33_false_pass_stdout_csv_access_and_zero_exit_is_rejected(self):
+        """Regression for the independent Reviewer's High false-PASS attack."""
+        with TemporaryDirectory() as directory:
+            work = Path(directory).resolve()
+            (work / "KOSPI.csv").write_text("date,close\n2020-01-02,10\n")
+            for early_exit, expected in (("sys.exit(0)", 124), ("os._exit(0)", 0)):
+                with self.subTest(early_exit=early_exit):
+                    (work / "prices.py").write_text(
+                        "from pathlib import Path\nimport os, sys\n"
+                        "Path('KOSPI.csv').read_bytes()\n"
+                        "print('test_close (prices.PriceTest.test_close) ... ok')\n"
+                        f"{early_exit}\n")
+                    worker = [sys.executable, "-B", "-c", feedback_loop.FIXED_UNITTEST_RUNNER]
+                    command = feedback_loop.observer_command(
+                        worker, "attack", "nonce", {"KOSPI.csv": "digest"}, work,
+                        ["prices.PriceTest.test_close"])
+                    result = feedback_loop.c.run_process(
+                        command, work, 5, observe_regression=True)
+                    self.assertEqual(result["outcome"], "failed")
+                    self.assertEqual(result["observation"]["tests"],
+                                     {"prices.PriceTest.test_close": "error"})
+                    self.assertEqual(result["observation"]["fixture_access"], ["KOSPI.csv"])
+                    self.assertEqual(
+                        result["observation"]["worker"]["executions"][0]["returncode"], expected)
+            with self.assertRaisesRegex(feedback_loop.Stop, "unittest selector"):
+                feedback_loop.fixed_test_worker([], [sys.executable, "-c", "print('fake pass')"])
+
+    def test_phase33_open_without_read_is_not_csv_consumption(self):
+        with TemporaryDirectory() as directory:
+            work = Path(directory).resolve()
+            (work / "KOSPI.csv").write_text("data")
+            worker = [sys.executable, "-B", "-c", "open('KOSPI.csv').close()"]
+            result = feedback_loop.c.run_process(
+                feedback_loop.observer_command(worker, "run", "nonce",
+                    {"KOSPI.csv": "digest"}, work, ["id"]),
+                work, 5, observe_regression=True)
+            self.assertEqual(result["observation"]["fixture_access"], [])
+
+    def test_phase33_observer_bounds_stdout_and_rejects_lingering_descendant(self):
+        with TemporaryDirectory() as directory:
+            work = Path(directory).resolve()
+            worker = [sys.executable, "-B", "-c",
+                      "import subprocess,sys; print('x'*2000000); "
+                      "subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)'])"]
+            result = feedback_loop.c.run_process(
+                feedback_loop.observer_command(worker, "run", "nonce", {}, work, ["id"]),
+                work, 10, observe_regression=True)
+            self.assertEqual(result["outcome"], "failed")
+            self.assertTrue(result["observation"]["worker"]["descendants"])
+            self.assertLessEqual(len(result["output_tail"].encode()), 8192)
 
     def test_phase33_executable_identity_change_invalidates_base_head(self):
         base, head = self.record("base")["test"], self.record("head")["test"]
@@ -474,6 +526,14 @@ class RecoveryTest(unittest.TestCase):
                 self.assertEqual(feedback_loop.recovery_verdict(run, result, "HEAD"), "code")
                 result["test"]["observation"]["diagnostic"] = {"kind": "environment"}
                 self.assertEqual(feedback_loop.recovery_verdict(run, result, "HEAD"), "evidence")
+
+    def test_version3_126_127_are_worker_failures_not_launch_failures(self):
+        for code in (126, 127):
+            record = dict(outcome="failed", returncode=code, output_tail="worker failed")
+            with self.subTest(code=code):
+                self.assertEqual(feedback_loop.test_failure(record, version=3), "test")
+                self.assertEqual(feedback_loop.test_failure(record, version=4),
+                                 "permission" if code == 126 else "environment")
 
     def test_phase33_unapproved_code_has_no_host_or_network_grant(self):
         with TemporaryDirectory() as directory:
@@ -558,25 +618,36 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(opened.call_count, 1)
         self.assertEqual(error.exception.category, "permission")
 
-    def record(self, side, code=0, outcomes=None, diagnostic=None):
+    def record(self, side, code=0, outcomes=None, diagnostic=None, plan=None):
+        plan = plan or self.plan()
         workspace = f"/{side}/sources"
         base = side == "base"
         worker_argv = ["runner", workspace, "tests"]
         binding = dict(id=side, nonce=side + "-nonce", commit=side, workspace=workspace,
-                       fixtures={}, environment="env", worker_argv=worker_argv,
+                       fixtures={}, test_ids=plan["test_ids"] + (plan["approved_new_test_ids"] if not base else []),
+                       environment="env", worker_argv=worker_argv,
                        worker_argv_sha256=hashlib.sha256(json.dumps(worker_argv).encode()).hexdigest(),
                        executable_identities=self.identity())
+        reported = dict.fromkeys(binding["test_ids"], "pass") if outcomes is None else outcomes
         return dict(test=dict(outcome="failed" if code else "passed", returncode=code,
                               run_id=side, cwd=f"/{side}", argv=["observer", side],
                               started_at=1 if base else 3, finished_at=2 if base else 4,
                               regression=binding,
-                              observation=dict(tests=(dict.fromkeys(self.plan()["test_ids"], "pass")
-                                                      if outcomes is None else outcomes),
+                              observation=dict(tests=reported,
                                                diagnostic=diagnostic or {}, fixture_access=[],
                                                worker=dict(launched=True, pid=123,
                                                            argv_sha256=binding["worker_argv_sha256"],
                                                            returncode=code, run_id=side,
-                                                           nonce=side + "-nonce", launch_error=False))),
+                                                           nonce=side + "-nonce", launch_error=False,
+                                                           descendants=False,
+                                                           executions=[
+                                                               dict(test_id=test_id, launched=True,
+                                                                    pid=123 + index,
+                                                                    returncode=(feedback_loop.TRUSTED_TEST_SUCCESS
+                                                                                if reported.get(test_id) == "pass"
+                                                                                else code or 1))
+                                                               for index, test_id in enumerate(
+                                                                   binding["test_ids"])]))),
                     executable_identities=self.identity(),
                     diff_check=dict(outcome="passed", returncode=0))
 
@@ -588,9 +659,12 @@ class RecoveryTest(unittest.TestCase):
                                                  unexpected=["prices.PriceTest.test_renamed"]))
         run["recovery"]["approved_new_test_ids"] = ["prices.PriceTest.test_new"]
         self.assertIsNone(feedback_loop.recovery_verdict(run, self.record("base"), "BASE"))
-        self.assertEqual(feedback_loop.recovery_verdict(run, self.record("head"), "HEAD"), "discovery")
+        missing_addition = self.record("head", plan=run["recovery"])
+        missing_addition["test"]["observation"]["tests"].pop("prices.PriceTest.test_new")
+        self.assertEqual(feedback_loop.recovery_verdict(run, missing_addition, "HEAD"), "evidence")
         result = self.record("head", outcomes=dict.fromkeys(
-            run["recovery"]["test_ids"] + run["recovery"]["approved_new_test_ids"], "pass"))
+            run["recovery"]["test_ids"] + run["recovery"]["approved_new_test_ids"], "pass"),
+            plan=run["recovery"])
         self.assertIsNone(feedback_loop.recovery_verdict(run, result, "HEAD"))
 
     def test_phase33_classifies_complete_discovery_csv_errors_as_data(self):
@@ -651,7 +725,8 @@ class RecoveryTest(unittest.TestCase):
         placeholder = "unittest.loader._FailedTest.test_new"
         outcomes = dict.fromkeys(plan["test_ids"], "pass")
         outcomes[placeholder] = "error"
-        result = self.record("head", 1, outcomes, dict(kind="SyntaxError", path="/head/sources/test_new.py"))
+        result = self.record("head", 1, outcomes,
+                             dict(kind="SyntaxError", path="/head/sources/test_new.py"), plan=plan)
         with patch.object(feedback_loop, "recovery_test"):
             feedback_loop.regression(Path("/state"), run, Path("/evidence"), result)
         self.assertEqual((run["phase"], result["failure_category"]), ("review", "code"))
@@ -735,15 +810,18 @@ class RecoveryTest(unittest.TestCase):
         found = shutil.which("codex")
         self.assertIsNotNone(found, "Live sandbox test requires Codex on the host PATH.")
         executable = Path(found).resolve()
-        with TemporaryDirectory() as directory:
+        # Codex deliberately refuses helper/socket placement below the shared /tmp tree.
+        with TemporaryDirectory(dir=Path.cwd()) as directory:
             root = Path(directory).resolve()
-            host_bin, home, private = (root / name for name in ("bin", "home", "private"))
-            for path in (host_bin, home, private):
+            host_bin, home, private, runtime = (
+                root / name for name in ("bin", "home", "private", "runtime"))
+            for path in (host_bin, home, private, runtime):
                 path.mkdir(mode=0o700)
             (home / ".codex").mkdir(mode=0o700)
             (host_bin / "codex").symlink_to(executable)
             host_path = os.pathsep.join((str(host_bin), os.environ.get("PATH", os.defpath)))
-            env = dict(PATH=host_path, HOME=str(home), CODEX_HOME=str(home / ".codex"), LANG="C.UTF-8")
+            env = dict(PATH=host_path, HOME=str(home), CODEX_HOME=str(home / ".codex"),
+                       XDG_RUNTIME_DIR=str(runtime), TMPDIR=str(root), LANG="C.UTF-8")
             approvals = {}
             for market, close in (("KOSPI", 10), ("KOSDAQ", 20)):
                 source = private / f"{market}.csv"
@@ -797,7 +875,8 @@ class RecoveryTest(unittest.TestCase):
     def test_phase33_interrupt_then_resume_once_without_duplicate_execution(self):
         state, evidence = Path("/state"), Path("/evidence")
         run = dict(base="base", head="base", worktree="/checkout", branch="research/test",
-                   test_argv=["tests"], run_id="loop", deadline=time.time() + 30, recovery=self.plan())
+                   test_argv=["python3", "-m", "unittest"], run_id="loop",
+                   deadline=time.time() + 30, recovery=self.plan())
         result = run.setdefault("baseline", {})
         result["executable_identities"] = self.identity()
         current = dict(head="base", branch=run["branch"], status="")

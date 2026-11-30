@@ -492,21 +492,33 @@ same live sandbox profile before the full suite runs. The host resolves the
 Codex executable first. The sandbox worker still receives the original
 restricted PATH and network policy.
 
-The observer is a fixed Coordinator implementation; the plan cannot replace
-or extend it. It launches the complete pinned Worker argv with closed file
-descriptors, captures the Worker PID, argv hash and exit status, parses the
-supported unittest/pytest verbose result stream, and binds the report to the
-Coordinator-generated execution ID and nonce. Candidate stdout and a
-Worker-claimed JSON object are never accepted as evidence. The report FD is
-removed from the environment, made non-inheritable, and never passed to the
-Worker. The fixed observer also records kernel inotify access events for each
-restored CSV. A separate Coordinator-owned command verifies the staged CSV
-bytes and hashes in the same read-only sandbox, so file integrity and test
-access are independent checks.
+The observer and unittest runner are fixed Coordinator implementations; the
+plan cannot replace or extend them. Recovery accepts a Python `-m unittest`
+selector, then replaces discovery with one isolated invocation for every
+approved ID. The runner requires exactly one loaded and executed test and a
+successful `unittest` result. A reserved completion status distinguishes a
+completed runner from `sys.exit(0)`, `os._exit(0)`, missing tests and import
+termination. The observer, not the Worker, creates the final per-ID map from
+those executions. Candidate stdout is diagnostic-only and a Worker-claimed
+test name, PASS line or JSON object is never accepted as a verdict.
+
+The report FD is removed from the environment, made non-inheritable, and
+never passed to the Worker. The observer records each Worker PID and exit,
+acts as a Linux child subreaper, rejects and kills a process group with live
+descendants after normal Worker exit, and retains at most 1 MiB of Worker
+output (the ordinary execution receipt retains only its 8 KiB tail). It also
+records kernel inotify `IN_ACCESS` events for restored CSVs; `IN_OPEN` alone
+is not consumption evidence. A separate Coordinator-owned command verifies
+the staged CSV bytes and hashes in the same read-only sandbox, so file
+integrity and test access are independent checks.
 
 The Coordinator records SHA256, canonical path, owner, mode, device and inode
 for Codex, the observer Python, the sandbox environment launcher and the
-Worker executable. BASE and HEAD evidence is invalid if any identity differs.
+Worker executable. Security-sensitive launches execute the already-opened,
+verified file through `/proc/self/fd`, so replacing its pathname between
+identity collection and `exec` cannot select different bytes. The observer
+does the same for the sandbox launcher. BASE and HEAD evidence is invalid if
+any identity differs.
 The sandbox denies network access and probes that the repository Git data,
 evidence inputs, external CSV sources and a host canary are unreadable before
 the Worker starts.
@@ -535,14 +547,27 @@ and revision budgets still apply. Use durable private evidence storage when
 resuming across restarts.
 
 An observer launch failure is distinct from a launched Worker returning 126
-or 127. Worker PID/exit evidence and structured diagnostics must agree;
-conflicts are evidence failures and fail closed rather than being reclassified
-as environment failures.
+or 127. Version 4 uses the per-ID launch records; conflicting structured
+diagnostics are evidence failures. Version 3 checkpoints retain their schema,
+but a launched command's 126/127 is treated as a Worker test failure rather
+than falsely claiming that the Coordinator could not launch it.
+
+This gate proves that the fixed runner selected every approved Python unittest
+ID, loaded exactly one test for each ID, returned from it, and observed a
+successful `unittest` result. It does not prove that an assertion expresses
+the intended business requirement, that test code is non-malicious, or that
+Python runtime/library behavior is semantically correct. Deliberately hostile
+code executing in the test interpreter can attack interpreter state or mimic
+the reserved completion status; such code is outside this execution-evidence
+claim and still requires source review and independent regression. The gate's
+security claim is narrower: stdout and the private report channel cannot turn
+a skipped or normally early-exited test into PASS.
 
 ### New test IDs requiring explicit approval
 
 - `test_coordinator.RegressionObservationTest.test_phase33_candidate_stdout_and_worker_fd_cannot_supply_evidence`
 - `test_coordinator.RegressionObservationTest.test_phase33_executable_identity_records_bytes_and_inode`
+- `test_coordinator.RegressionObservationTest.test_phase33_exec_uses_the_verified_open_file`
 - `test_coordinator.RegressionObservationTest.test_phase33_manual_review_cannot_accept_legacy_test`
 - `test_coordinator.RegressionObservationTest.test_phase33_observer_report_rejects_duplicate_ids`
 - `test_feedback_loop.RecoveryTest.test_phase33_ambiguous_pending_launch_never_reexecutes`
@@ -555,9 +580,12 @@ as environment failures.
 - `test_feedback_loop.RecoveryTest.test_phase33_discovery_requires_exact_ids_and_approved_additions`
 - `test_feedback_loop.RecoveryTest.test_phase33_executable_identity_change_invalidates_base_head`
 - `test_feedback_loop.RecoveryTest.test_phase33_fixed_observer_records_real_worker_and_csv_access`
+- `test_feedback_loop.RecoveryTest.test_phase33_false_pass_stdout_csv_access_and_zero_exit_is_rejected`
 - `test_feedback_loop.RecoveryTest.test_phase33_host_resolves_codex_before_scrubbing_worker_path`
 - `test_feedback_loop.RecoveryTest.test_phase33_interrupt_then_resume_once_without_duplicate_execution`
 - `test_feedback_loop.RecoveryTest.test_phase33_no_approval_and_unavailable_source`
+- `test_feedback_loop.RecoveryTest.test_phase33_observer_bounds_stdout_and_rejects_lingering_descendant`
+- `test_feedback_loop.RecoveryTest.test_phase33_open_without_read_is_not_csv_consumption`
 - `test_feedback_loop.RecoveryTest.test_phase33_plan_open_rejects_symlink_world_writable_and_worktree`
 - `test_feedback_loop.RecoveryTest.test_phase33_recovers_both_exact_csvs_and_rejects_bad_hash`
 - `test_feedback_loop.RecoveryTest.test_phase33_recovery_plan_is_data_only`
@@ -566,6 +594,7 @@ as environment failures.
 - `test_feedback_loop.RecoveryTest.test_phase33_routes_syntax_error_in_approved_new_test_module_to_review`
 - `test_feedback_loop.RecoveryTest.test_phase33_unapproved_code_has_no_host_or_network_grant`
 - `test_feedback_loop.RecoveryTest.test_phase33_worker_126_127_are_not_launch_failures`
+- `test_feedback_loop.RecoveryTest.test_version3_126_127_are_worker_failures_not_launch_failures`
 
 Security-remediation coverage additionally includes data-only/mode-0600 Plan
 validation (including symlink and in-worktree rejection), fixed-observer real

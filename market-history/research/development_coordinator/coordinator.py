@@ -129,18 +129,36 @@ def unique_json_pairs(pairs):
 
 
 def run_process(argv, cwd, timeout, *, prompt=None, env=None, show_output=False,
-                observe_regression=False):
+                observe_regression=False, pin_executable=False):
     """Spool output to disk and retain its tail, including on timeout."""
     record = {"argv": argv, "cwd": str(cwd), "started_at": time.time(),
               "timeout_seconds": timeout, "returncode": None}
     started = time.monotonic()
     with TemporaryFile() as output, (
-            TemporaryFile() if observe_regression else nullcontext()) as observation:
+            TemporaryFile() if observe_regression else nullcontext()) as observation, (
+            os.fdopen(os.open(Path(argv[0]).resolve(strict=True),
+                              os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
+            if pin_executable else nullcontext()) as executable:
         options = {}
+        inherited = []
         if observation is not None:
             fd = observation.fileno()
             env = dict(env or {}, COORDINATOR_REPORT_FD=str(fd))
-            options["pass_fds"] = (fd,)
+            inherited.append(fd)
+        if executable is not None:
+            info = os.fstat(executable.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError(f"Executable is not a regular file: {argv[0]}")
+            inherited.append(executable.fileno())
+            options["executable"] = f"/proc/self/fd/{executable.fileno()}"
+            record["executable_identity"] = dict(
+                path=str(Path(argv[0]).resolve()),
+                sha256=hashlib.file_digest(executable, "sha256").hexdigest(),
+                owner=info.st_uid, mode=stat.S_IMODE(info.st_mode),
+                device=info.st_dev, inode=info.st_ino)
+            executable.seek(0)
+        if inherited:
+            options["pass_fds"] = tuple(inherited)
         try:
             with subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE,
                                   stdout=output, stderr=subprocess.STDOUT, env=env,
@@ -220,7 +238,8 @@ def test_candidate(branch, command, evidence, timeout, state, *, env=None, regre
         if regression is not None:
             cwd = Path(regression["workspace"]).parent
             options["observe_regression"] = True
-        result = run_process(command, cwd, timeout, show_output=regression is None, env=env, **options)
+        result = run_process(command, cwd, timeout, show_output=regression is None, env=env,
+                             pin_executable=regression is not None, **options)
         after = snapshot()
         attempt["after"] = after
         validate_checkout(after, branch)
@@ -435,7 +454,8 @@ def verify_applied_edits(root, verified, changed):
 
 
 def sandbox_profile(work, *, writable):
-    env = {k: os.environ[k] for k in ("HOME", "PATH", "CODEX_HOME", "LANG") if k in os.environ}
+    env = {k: os.environ[k] for k in (
+        "HOME", "PATH", "CODEX_HOME", "LANG", "XDG_RUNTIME_DIR", "TMPDIR") if k in os.environ}
     found = shutil.which("codex")
     if found is None:
         raise ValueError("Codex executable not found on PATH.")
@@ -477,10 +497,12 @@ def run_scoped_codex(work, root, packet, timeout, record, log, *, reply=None):
     probe = [str(executable), *profile, "sandbox", "-P", "agent_bridge", "--",
              "/bin/sh", "-c", 'test ! -r "$1" && test ! -w "$1" && test ! -r "$2" && '
              + workspace_probe, "probe", str(canary), str(root / ".git")]
-    log["sandbox_check"] = run_process(probe, work, min(30, timeout), env=env)
+    log["sandbox_check"] = run_process(
+        probe, work, min(30, timeout), env=env, pin_executable=True)
     if log["sandbox_check"]["outcome"] != "passed":
         raise ValueError("Restricted filesystem sandbox check failed. Inspect latest-dispatch.json.")
-    login = run_process([str(executable), "login", "status"], work, min(30, timeout), env=env)
+    login = run_process([str(executable), "login", "status"], work, min(30, timeout), env=env,
+                        pin_executable=True)
     login_lines = login.pop("output_tail").splitlines()
     log["login"] = login
     if login["outcome"] != "passed" or "Logged in using ChatGPT" not in login_lines:
@@ -497,7 +519,8 @@ def run_scoped_codex(work, root, packet, timeout, record, log, *, reply=None):
         argv[-1:-1] = ["--output-last-message", str(reply)]
     log["outcome"] = "running"
     write_record(record, log)
-    return run_process(argv, work, timeout, prompt=packet.encode(), env=env)
+    return run_process(argv, work, timeout, prompt=packet.encode(), env=env,
+                       pin_executable=True)
 
 
 def dispatch(args, state, *, approval_base=None, expected_paths=None, feedback=None,

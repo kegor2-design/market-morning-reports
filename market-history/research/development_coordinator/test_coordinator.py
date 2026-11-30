@@ -681,6 +681,30 @@ class CoordinatorTest(unittest.TestCase):
 
 
 class RegressionObservationTest(unittest.TestCase):
+    def test_phase33_exec_uses_the_verified_open_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "runner"
+            replacement = root / "replacement"
+            executable.write_text("#!/bin/sh\nprintf 'verified\\n'\n")
+            replacement.write_text("#!/bin/sh\nprintf 'replaced\\n'\n")
+            executable.chmod(0o700)
+            replacement.chmod(0o700)
+            real_popen = coordinator.subprocess.Popen
+
+            def replace_then_launch(*args, **kwargs):
+                executable.replace(root / "original")
+                replacement.replace(executable)
+                return real_popen(*args, **kwargs)
+
+            with patch.object(coordinator.subprocess, "Popen", side_effect=replace_then_launch):
+                result = coordinator.run_process(
+                    [str(executable)], root, 5, pin_executable=True)
+            self.assertEqual(result["outcome"], "passed")
+            self.assertEqual(result["output_tail"], "verified\n")
+            self.assertNotEqual(result["executable_identity"],
+                                coordinator.executable_identity(executable))
+
     def test_phase33_executable_identity_records_bytes_and_inode(self):
         identity = coordinator.executable_identity(sys.executable)
         info = Path(sys.executable).resolve().stat()
@@ -698,13 +722,13 @@ class RegressionObservationTest(unittest.TestCase):
             "import os, sys; fd = 9999; "
             "assert 'COORDINATOR_REPORT_FD' not in os.environ; "
             "assert not os.path.exists('/proc/self/fd/' + str(fd)); "
-            f"print({payload!r})",
+            f"print({payload!r}); sys.exit(1)",
         ]
-        command = feedback_loop.observer_command(worker, "run", "nonce", {})
+        command = feedback_loop.observer_command(worker, "run", "nonce", {}, test_ids=["original"])
         result = coordinator.run_process(command, Path.cwd(), 5, observe_regression=True)
-        self.assertEqual(result["outcome"], "passed")
+        self.assertEqual(result["outcome"], "failed")
         self.assertIn(payload, result["output_tail"])
-        self.assertEqual(result["observation"]["tests"], {})
+        self.assertEqual(result["observation"]["tests"], {"original": "error"})
         self.assertEqual(result["observation"]["worker"]["run_id"], "run")
 
     def test_phase33_observer_report_rejects_duplicate_ids(self):

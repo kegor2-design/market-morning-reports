@@ -10,7 +10,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
-from tempfile import TemporaryDirectory, mkdtemp
+from tempfile import TemporaryDirectory, TemporaryFile, mkdtemp
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -25,6 +25,8 @@ MAX_RETRIES = 2
 RECOVERY_VERSION = 4
 MAX_RECOVERY_ATTEMPTS = 2
 MAX_CSV_BYTES = 64 * 1024 * 1024
+MAX_OBSERVER_OUTPUT = 1024 * 1024
+TRUSTED_TEST_SUCCESS = 173
 MARKET_CSV = re.compile(r"(?:[a-z0-9_-]+/)*(kospi|kosdaq)[a-z0-9_-]*\.csv", re.I)
 CHECKPOINT = "feedback-loop.json"
 TEST_ENV = ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LANG=C.UTF-8", "PYTHONDONTWRITEBYTECODE=1"]
@@ -326,14 +328,15 @@ def remaining(run):
     return left
 
 
-def test_failure(test):
+def test_failure(test, version=4):
     tail = test["output_tail"]
     if test["outcome"] == "passed":
         return None
-    if "PermissionError:" in tail or test["returncode"] == 126:
+    if "PermissionError:" in tail or (version >= 4 and test["returncode"] == 126):
         return "permission"
     if ("FileNotFoundError:" in tail or "ModuleNotFoundError:" in tail
-            or test["returncode"] == 127 or test["outcome"] == "launch_error"):
+            or (version >= 4 and test["returncode"] == 127)
+            or test["outcome"] == "launch_error"):
         return "environment"
     if test["outcome"] == "timeout":
         return "test"
@@ -386,7 +389,8 @@ def sandbox_command(run, evidence, result, work, commit, fixtures):
         private.extend(item["source"] for item in run["recovery"]["fixtures"].values() if item)
     probe = c.run_process(prefix + ["/bin/sh", "-c",
                                     'test ! -w . || exit 1; for path; do test ! -r "$path" || exit 1; done',
-                                    "probe", *private], work, min(30, remaining(run)), env=env)
+                                    "probe", *private], work, min(30, remaining(run)), env=env,
+                          pin_executable=True)
     result["test_sandbox"] = probe
     if not passed(probe):
         if run.get("recovery") is not None and probe["outcome"] == "launch_error":
@@ -471,51 +475,112 @@ def csv_command(prefix, manifest):
                                 json.dumps(manifest, sort_keys=True)]
 
 
+FIXED_UNITTEST_RUNNER = r'''
+import atexit, os, sys, unittest
+completed = False
+def incomplete():
+    if not completed:
+        os._exit(124)
+atexit.register(incomplete)
+suite = unittest.defaultTestLoader.loadTestsFromName(sys.argv[1])
+count = suite.countTestCases()
+result = unittest.TextTestRunner(verbosity=2, stream=sys.stdout).run(suite)
+completed = True
+raise SystemExit(173 if count == 1 and result.testsRun == 1 and result.wasSuccessful() else 1)
+'''
+
+
+def fixed_test_worker(prefix, argv):
+    """Replace an operator selector with the Coordinator-owned per-ID unittest runner."""
+    if (not valid_argv(argv) or "-m" not in argv
+            or argv[argv.index("-m") + 1:argv.index("-m") + 2] != ["unittest"]
+            or not Path(argv[0]).name.startswith("python")):
+        raise Stop("evidence", "Recovery requires a Python unittest selector; the Coordinator executes each approved ID.")
+    return prefix + TEST_ENV + [argv[0], "-B", "-c", FIXED_UNITTEST_RUNNER]
+
+
 FIXED_OBSERVER = r'''
-import ctypes, hashlib, json, os, re, struct, subprocess, sys
+import ctypes, hashlib, json, os, re, signal, stat, struct, subprocess, sys, tempfile
 report_fd = int(os.environ.pop("COORDINATOR_REPORT_FD"))
 os.set_inheritable(report_fd, False)
-run_id, nonce, workspace, fixture_json = sys.argv[1:5]
-worker = sys.argv[5:]
+run_id, nonce, workspace, fixture_json, test_json, identity_json = sys.argv[1:7]
+worker = sys.argv[7:]
 fixtures = json.loads(fixture_json)
+test_ids = json.loads(test_json)
+expected_identity = json.loads(identity_json)
 tests = {}
 diagnostic = {}
 accessed = set()
 libc = ctypes.CDLL(None, use_errno=True)
+# Reparent escaped Worker descendants to this trusted observer so normal Worker
+# exit cannot conceal a still-running process.
+libc.prctl(36, 1, 0, 0, 0)
 inotify_fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
 watches = {}
 if inotify_fd >= 0:
     for name, path in fixtures.items():
-        wd = libc.inotify_add_watch(inotify_fd, os.fsencode(path), 0x00000001 | 0x00000020)
+        wd = libc.inotify_add_watch(inotify_fd, os.fsencode(path), 0x00000001)
         if wd >= 0:
             watches[wd] = name
 try:
-    proc = subprocess.Popen(worker, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, close_fds=True, text=True,
-                            errors="replace")
+    executable_fd = os.open(os.path.realpath(worker[0]), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    info = os.fstat(executable_fd)
+    with os.fdopen(os.dup(executable_fd), "rb") as source:
+        actual_identity = {"path": os.path.realpath(worker[0]),
+          "sha256": hashlib.file_digest(source, "sha256").hexdigest(), "owner": info.st_uid,
+          "mode": stat.S_IMODE(info.st_mode), "device": info.st_dev, "inode": info.st_ino}
+    if actual_identity != expected_identity:
+        raise OSError("Worker launcher identity changed before exec")
 except OSError as error:
     report = {"tests": {}, "diagnostic": {"kind": "environment", "detail": str(error)},
               "fixture_access": [], "worker": {"launched": False, "pid": None,
               "argv_sha256": hashlib.sha256(json.dumps(worker).encode()).hexdigest(),
-              "returncode": None, "run_id": run_id, "nonce": nonce, "launch_error": True}}
+              "returncode": None, "run_id": run_id, "nonce": nonce, "launch_error": True,
+              "descendants": False, "executions": []}}
     os.write(report_fd, json.dumps(report).encode())
     raise SystemExit(125)
-output, _ = proc.communicate()
-def observed(test_id, status):
-    if test_id in tests:
-        diagnostic.update(kind="evidence", detail="duplicate observed test ID")
-    else:
-        tests[test_id] = status
-for line in output.splitlines():
-    match = re.match(r"^\S+ \(([^() ]+)\) \.\.\. (ok|FAIL|ERROR|skipped .*)$", line.strip())
-    if match:
-        observed(match.group(1), {"ok": "pass", "FAIL": "fail", "ERROR": "error"}.get(
-            match.group(2), "skip"))
-        continue
-    match = re.match(r"^(\S+::\S+)\s+(PASSED|FAILED|ERROR|SKIPPED)(?:\s|$)", line.strip())
-    if match:
-        observed(match.group(1), {"PASSED": "pass", "FAILED": "fail",
-                                  "ERROR": "error", "SKIPPED": "skip"}[match.group(2)])
+executions = []
+output_parts = []
+descendants = False
+for test_id in test_ids:
+    command = [*worker, test_id]
+    with tempfile.TemporaryFile() as captured:
+        try:
+            proc = subprocess.Popen(command, executable=f"/proc/self/fd/{executable_fd}",
+                pass_fds=(executable_fd,), stdin=subprocess.DEVNULL, stdout=captured,
+                stderr=subprocess.STDOUT, close_fds=True, start_new_session=True)
+        except OSError as error:
+            diagnostic = {"kind": "environment", "detail": str(error)}
+            executions.append({"test_id": test_id, "launched": False, "pid": None,
+                               "returncode": None})
+            tests[test_id] = "environment"
+            continue
+        returncode = proc.wait()
+        captured.seek(0, os.SEEK_END)
+        size = captured.tell()
+        captured.seek(max(0, size - 1048576))
+        output_parts.append(captured.read().decode("utf-8", errors="replace"))
+    lingering = False
+    try:
+        os.killpg(proc.pid, 0)
+        lingering = True
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    while True:
+        try:
+            child, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            break
+        if child == 0:
+            lingering = True
+            break
+    descendants = descendants or lingering
+    executions.append({"test_id": test_id, "launched": True, "pid": proc.pid,
+                       "returncode": returncode})
+    tests[test_id] = "pass" if returncode == 173 and not lingering else "error"
+os.close(executable_fd)
+output = "\n".join(output_parts)[-1048576:]
 frames = [path for path in re.findall(r'^\s*File "([^"]+)"', output, re.M)
           if workspace and os.path.isabs(path) and os.path.commonpath((workspace, path)) == workspace]
 last_line = output.rstrip().splitlines()[-1][:4096] if output.rstrip() else ""
@@ -544,26 +609,30 @@ if inotify_fd >= 0:
         offset = 0
         while offset + 16 <= len(events):
             wd, mask, cookie, length = struct.unpack_from("iIII", events, offset)
-            if wd in watches and mask & (0x00000001 | 0x00000020):
+            if wd in watches and mask & 0x00000001:
                 accessed.add(watches[wd])
             offset += 16 + length
     os.close(inotify_fd)
 report = {"tests": tests, "diagnostic": diagnostic, "fixture_access": sorted(accessed),
-          "worker": {"launched": True, "pid": proc.pid,
+          "worker": {"launched": bool(executions) and all(item["launched"] for item in executions),
+          "pid": executions[0]["pid"] if executions else None,
           "argv_sha256": hashlib.sha256(json.dumps(worker).encode()).hexdigest(),
-          "returncode": proc.returncode, "run_id": run_id, "nonce": nonce,
-          "launch_error": False}}
+          "returncode": 0 if tests and all(value == "pass" for value in tests.values()) else 1,
+          "run_id": run_id, "nonce": nonce, "launch_error": False,
+          "descendants": descendants, "executions": executions}}
 os.write(report_fd, json.dumps(report, sort_keys=True).encode())
 sys.stdout.write(output)
-raise SystemExit(proc.returncode if 0 <= proc.returncode <= 255 else 1)
+raise SystemExit(report["worker"]["returncode"])
 '''
 
 
-def observer_command(worker, run_id, nonce, fixtures, workspace=None):
+def observer_command(worker, run_id, nonce, fixtures, workspace=None, test_ids=(), identity=None):
     fixture_paths = ({name: str(Path(workspace) / name) for name in fixtures}
                      if workspace is not None else dict.fromkeys(fixtures, ""))
     return [sys.executable, "-I", "-B", "-S", "-c", FIXED_OBSERVER,
-            run_id, nonce, str(workspace or ""), json.dumps(fixture_paths, sort_keys=True), *worker]
+            run_id, nonce, str(workspace or ""), json.dumps(fixture_paths, sort_keys=True),
+            json.dumps(list(test_ids)), json.dumps(identity or c.executable_identity(worker[0]), sort_keys=True),
+            *worker]
 
 
 def sandbox_prefix(probe):
@@ -616,15 +685,22 @@ def recovery_test(state, run, evidence, result, side):
             result["csv_check"] = None
             if manifest:
                 # The trusted local command reads the restored bytes through the same read-only profile.
-                check = c.run_process(csv_command(prefix, manifest), work, remaining(run), env=env)
+                check = c.run_process(csv_command(prefix, manifest), work, remaining(run), env=env,
+                                      pin_executable=True)
                 result["csv_check"] = check
                 if not passed(check):
                     raise Stop("data", "Sandbox CSV integration check failed.", "BLOCKED_ENV")
             binding_id, nonce = uuid4().hex, uuid4().hex
-            worker = prefix + TEST_ENV + run["test_argv"]
-            command = observer_command(worker, binding_id, nonce, manifest, work)
+            test_ids = list(run["recovery"]["test_ids"])
+            if side == "HEAD":
+                test_ids.extend(run["recovery"]["approved_new_test_ids"])
+            worker = fixed_test_worker(prefix, run["test_argv"])
+            command = observer_command(
+                worker, binding_id, nonce, manifest, work, test_ids,
+                result["executable_identities"]["codex"])
             binding = dict(id=binding_id, nonce=nonce, loop=run["run_id"], side=side, commit=commit,
                            workspace=str(work), fixtures=manifest,
+                           test_ids=test_ids,
                            environment=hashlib.sha256(json.dumps(env, sort_keys=True).encode()).hexdigest(),
                            worker_argv=worker,
                            worker_argv_sha256=hashlib.sha256(json.dumps(worker).encode()).hexdigest(),
@@ -711,7 +787,7 @@ def recovery_verdict(run, result, side):
     worker = observation["worker"]
     if (not isinstance(worker, dict)
             or worker.keys() != {"launched", "pid", "argv_sha256", "returncode",
-                                "run_id", "nonce", "launch_error"}
+                                "run_id", "nonce", "launch_error", "descendants", "executions"}
             or worker.get("run_id") != binding.get("id")
             or worker.get("nonce") != binding.get("nonce")
             or worker.get("argv_sha256") != binding.get("worker_argv_sha256")):
@@ -719,8 +795,20 @@ def recovery_verdict(run, result, side):
     if not worker["launched"]:
         return "environment" if (worker["launch_error"] and worker["pid"] is None
                                   and worker["returncode"] is None and test["returncode"] == 125) else "evidence"
-    if (worker["launch_error"] or not isinstance(worker["pid"], int) or worker["pid"] <= 0
+    if (worker["launch_error"] or worker["descendants"]
+            or not isinstance(worker["pid"], int) or worker["pid"] <= 0
             or worker["returncode"] != test["returncode"]):
+        return "evidence"
+    executions = worker["executions"]
+    expected_list = list(run["recovery"]["test_ids"])
+    if side == "HEAD":
+        expected_list.extend(run["recovery"]["approved_new_test_ids"])
+    if (binding.get("test_ids") != expected_list or not isinstance(executions, list)
+            or len(executions) != len(expected_list)
+            or [item.get("test_id") for item in executions] != expected_list
+            or any(item.keys() != {"test_id", "launched", "pid", "returncode"}
+                   or not item["launched"] or not isinstance(item["pid"], int) or item["pid"] <= 0
+                   or not isinstance(item["returncode"], int) for item in executions)):
         return "evidence"
     report, diagnostic = observation["tests"], observation["diagnostic"]
     outcomes = ("pass", "fail", "error", "skip", "permission", "environment", "data")
@@ -731,6 +819,10 @@ def recovery_verdict(run, result, side):
                    for key, value in diagnostic.items() if key != "import_chain")
             or diagnostic.get("kind") not in (None, "permission", "environment", "missing_csv",
                                               "SyntaxError", "ModuleNotFoundError")):
+        return "evidence"
+    execution_status = {item["test_id"]: item["returncode"] for item in executions}
+    if any((report.get(test_id) == "pass") != (execution_status[test_id] == TRUSTED_TEST_SUCCESS)
+           for test_id in expected_list):
         return "evidence"
     if "import_chain" in diagnostic:
         chain = diagnostic["import_chain"]
@@ -748,7 +840,8 @@ def recovery_verdict(run, result, side):
         result["discovery"] = dict(missing=sorted(missing), unexpected=sorted(unexpected))
     statuses = report.values()
     kind = diagnostic.get("kind")
-    if test["returncode"] in (126, 127) and kind in ("permission", "environment"):
+    if (any(item["returncode"] in (126, 127) for item in executions)
+            and kind in ("permission", "environment")):
         return "evidence"
     if passed(test) and (kind or any(status != "pass" for status in statuses)):
         return "evidence"
@@ -834,7 +927,7 @@ def regression(state, run, evidence, attempt):
     sandboxed_test(state, run, evidence, attempt, run["test_argv"])
     test = attempt["test"]
     diff_error = "code" if attempt["diff_check"]["outcome"] != "passed" else None
-    attempt["failure_category"] = test_failure(test) or diff_error
+    attempt["failure_category"] = test_failure(test, run.get("version", 3)) or diff_error
     category = attempt["failure_category"]
     if "Ran 0 tests" in test["output_tail"]:
         attempt["failure_category"] = "test"
@@ -973,8 +1066,11 @@ def verify_check(state, current, result, argv, *, recovery=None):
     command = sandbox_prefix(result["test_sandbox"]) + TEST_ENV + argv
     if recovery is not None:
         binding = result["test"].get("regression", {})
-        command = observer_command(command, binding.get("id", ""), binding.get("nonce", ""),
-                                   binding.get("fixtures", {}), binding.get("workspace"))
+        command = observer_command(
+            fixed_test_worker(sandbox_prefix(result["test_sandbox"]), argv),
+            binding.get("id", ""), binding.get("nonce", ""), binding.get("fixtures", {}),
+            binding.get("workspace"), binding.get("test_ids", []),
+            binding.get("executable_identities", {}).get("codex"))
     if (test != result["test"] or test["argv"] != command
             or not passed(result["test_sandbox"]) or not passed(test)
             or (recovery is None and "Ran 0 tests" in test["output_tail"])):
