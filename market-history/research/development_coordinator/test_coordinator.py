@@ -681,27 +681,31 @@ class CoordinatorTest(unittest.TestCase):
 
 
 class RegressionObservationTest(unittest.TestCase):
+    def test_phase33_executable_identity_records_bytes_and_inode(self):
+        identity = coordinator.executable_identity(sys.executable)
+        info = Path(sys.executable).resolve().stat()
+        self.assertEqual(set(identity), {"path", "sha256", "owner", "mode", "device", "inode"})
+        self.assertEqual(identity["path"], str(Path(sys.executable).resolve()))
+        self.assertEqual((identity["device"], identity["inode"]), (info.st_dev, info.st_ino))
+        self.assertRegex(identity["sha256"], r"^[0-9a-f]{64}$")
+
     def test_phase33_candidate_stdout_and_worker_fd_cannot_supply_evidence(self):
         import feedback_loop
 
         payload = '{"tests":{"original":"pass"},"diagnostic":{}}'
         worker = [
             sys.executable, "-I", "-B", "-S", "-c",
-            "import os, sys; fd = int(sys.argv[1]); "
+            "import os, sys; fd = 9999; "
             "assert 'COORDINATOR_REPORT_FD' not in os.environ; "
             "assert not os.path.exists('/proc/self/fd/' + str(fd)); "
             f"print({payload!r})",
         ]
-        observer = (
-            "import subprocess, sys; "
-            "assert 'COORDINATOR_REPORT_FD' not in os.environ; "
-            "raise SystemExit(subprocess.call(sys.argv[1:] + [str(report_fd)], close_fds=True))"
-        )
-        command = feedback_loop.observer_command({"observer": observer}, worker)
+        command = feedback_loop.observer_command(worker, "run", "nonce", {})
         result = coordinator.run_process(command, Path.cwd(), 5, observe_regression=True)
         self.assertEqual(result["outcome"], "passed")
         self.assertIn(payload, result["output_tail"])
-        self.assertIsNone(result["observation"])
+        self.assertEqual(result["observation"]["tests"], {})
+        self.assertEqual(result["observation"]["worker"]["run_id"], "run")
 
     def test_phase33_observer_report_rejects_duplicate_ids(self):
         for report, expected in (('{"original":"pass"}', {"original": "pass"}),

@@ -457,11 +457,15 @@ independent executor, including the full BASE/HEAD regression evidence and a
 live sandbox CSV integration check. The new protocol is available once the
 recovery implementation is independently accepted as a trusted runtime.
 
-Supply the recovery plan from an operator-controlled location. The loop
-pins a private copy alongside the approved Issue and workflow checks. Use
+Supply the recovery plan from an operator-controlled location. It is a
+data-only JSON document: executable source and observer configuration are
+not accepted. The path must be canonical and external to the worktree and
+Git metadata. The file must be an operator-owned, single-link, mode-0600
+regular file. The coordinator opens it by directory FD with `O_NOFOLLOW`
+and pins a private copy alongside the approved Issue and workflow checks. Use
 the original 350 IDs from independent discovery on Phase 3.2B and list
 every approved addition separately. The following example uses abbreviated
-IDs and a placeholder observer.
+IDs.
 
 ```json
 {
@@ -473,8 +477,7 @@ IDs and a placeholder observer.
       "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     "data/KOSDAQ.csv": null
-  },
-  "observer": "raise SystemExit(1)"
+  }
 }
 ```
 
@@ -489,33 +492,24 @@ same live sandbox profile before the full suite runs. The host resolves the
 Codex executable first. The sandbox worker still receives the original
 restricted PATH and network policy.
 
-The observer is reviewed, pinned Python source trusted by the operator.
-The coordinator starts it with isolated imports in a private directory. It
-receives the complete sandbox launcher and pinned worker command in
-`sys.argv[1:]`. Launch that argv with `close_fds=True` and captured output.
-Keep all candidate imports and execution in the sandbox. Independently
-observe the test outcomes, attribute failures, and verify consumption of
-each restored CSV. Worker stdout, worker-claimed IDs, and a successful
-worker exit alone are insufficient evidence. Keep fixture contents and other
-private inputs out of diagnostics and model feedback.
+The observer is a fixed Coordinator implementation; the plan cannot replace
+or extend it. It launches the complete pinned Worker argv with closed file
+descriptors, captures the Worker PID, argv hash and exit status, parses the
+supported unittest/pytest verbose result stream, and binds the report to the
+Coordinator-generated execution ID and nonce. Candidate stdout and a
+Worker-claimed JSON object are never accepted as evidence. The report FD is
+removed from the environment, made non-inheritable, and never passed to the
+Worker. The fixed observer also records kernel inotify access events for each
+restored CSV. A separate Coordinator-owned command verifies the staged CSV
+bytes and hashes in the same read-only sandbox, so file integrity and test
+access are independent checks.
 
-Write exactly one UTF-8 JSON object to the observer's `report_fd`, which
-the coordinator removes from the environment and marks non-inheritable.
-The observer can use `os.write(report_fd, json.dumps(observation).encode())`.
-Include `tests`, mapping observed test IDs to `pass`, `fail`, `error`,
-`skip`, `permission`, `environment` or `data`, and `diagnostic`, an empty
-object on success. For a diagnosed failure, `diagnostic` can contain
-`kind`, `path`, and `detail`. Recognized kinds are `permission`,
-`environment`, `missing_csv`, `SyntaxError` and `ModuleNotFoundError`.
-For `missing_csv`, supply the failing CSV path. For a candidate loader
-failure, supply the independently attributed absolute sandbox source path.
-For `ModuleNotFoundError` raised in a dependency, include `import_chain`
-with the ordered absolute paths of the independently observed causal import
-frames. A changed importer can account for a missing dependency raised in
-an unchanged file.
-An otherwise passing report includes `fixture_tests`, mapping each restored
-path to the passing test ID observed consuming it. The observer must exit
-successfully only for a passing report.
+The Coordinator records SHA256, canonical path, owner, mode, device and inode
+for Codex, the observer Python, the sandbox environment launcher and the
+Worker executable. BASE and HEAD evidence is invalid if any identity differs.
+The sandbox denies network access and probes that the repository Git data,
+evidence inputs, external CSV sources and a host canary are unreadable before
+the Worker starts.
 
 BASE must pass with the exact original IDs before implementation. HEAD must
 pass with the originals plus all explicitly approved additions. Completion
@@ -540,25 +534,43 @@ including attempts interrupted during preparation. The original model-call
 and revision budgets still apply. Use durable private evidence storage when
 resuming across restarts.
 
+An observer launch failure is distinct from a launched Worker returning 126
+or 127. Worker PID/exit evidence and structured diagnostics must agree;
+conflicts are evidence failures and fail closed rather than being reclassified
+as environment failures.
+
 ### New test IDs requiring explicit approval
 
 - `test_coordinator.RegressionObservationTest.test_phase33_candidate_stdout_and_worker_fd_cannot_supply_evidence`
+- `test_coordinator.RegressionObservationTest.test_phase33_executable_identity_records_bytes_and_inode`
 - `test_coordinator.RegressionObservationTest.test_phase33_manual_review_cannot_accept_legacy_test`
 - `test_coordinator.RegressionObservationTest.test_phase33_observer_report_rejects_duplicate_ids`
 - `test_feedback_loop.RecoveryTest.test_phase33_ambiguous_pending_launch_never_reexecutes`
+- `test_feedback_loop.RecoveryTest.test_phase33_all_pass_report_without_worker_execution_fails_closed`
 - `test_feedback_loop.RecoveryTest.test_phase33_attributes_candidate_loader_errors_and_routes_to_review`
 - `test_feedback_loop.RecoveryTest.test_phase33_attributes_transitive_missing_import_to_changed_importer`
 - `test_feedback_loop.RecoveryTest.test_phase33_classifies_complete_discovery_csv_errors_as_data`
 - `test_feedback_loop.RecoveryTest.test_phase33_code_assertions_route_to_review`
 - `test_feedback_loop.RecoveryTest.test_phase33_completion_rejects_legacy_checkpoint`
 - `test_feedback_loop.RecoveryTest.test_phase33_discovery_requires_exact_ids_and_approved_additions`
+- `test_feedback_loop.RecoveryTest.test_phase33_executable_identity_change_invalidates_base_head`
+- `test_feedback_loop.RecoveryTest.test_phase33_fixed_observer_records_real_worker_and_csv_access`
 - `test_feedback_loop.RecoveryTest.test_phase33_host_resolves_codex_before_scrubbing_worker_path`
 - `test_feedback_loop.RecoveryTest.test_phase33_interrupt_then_resume_once_without_duplicate_execution`
 - `test_feedback_loop.RecoveryTest.test_phase33_no_approval_and_unavailable_source`
+- `test_feedback_loop.RecoveryTest.test_phase33_plan_open_rejects_symlink_world_writable_and_worktree`
 - `test_feedback_loop.RecoveryTest.test_phase33_recovers_both_exact_csvs_and_rejects_bad_hash`
+- `test_feedback_loop.RecoveryTest.test_phase33_recovery_plan_is_data_only`
 - `test_feedback_loop.RecoveryTest.test_phase33_rejects_unauthorized_csv_paths_and_source_permissions`
 - `test_feedback_loop.RecoveryTest.test_phase33_requires_both_independent_csv_checks_and_regressions`
 - `test_feedback_loop.RecoveryTest.test_phase33_routes_syntax_error_in_approved_new_test_module_to_review`
+- `test_feedback_loop.RecoveryTest.test_phase33_unapproved_code_has_no_host_or_network_grant`
+- `test_feedback_loop.RecoveryTest.test_phase33_worker_126_127_are_not_launch_failures`
+
+Security-remediation coverage additionally includes data-only/mode-0600 Plan
+validation (including symlink and in-worktree rejection), fixed-observer real
+Worker/CSV-access evidence, no-Worker false-PASS rejection, executable identity
+change detection, 126/127 conflict handling, and interrupted-run deduplication.
 
 The PATH regression uses a local launcher fixture to test real executable
 resolution, process launch, and fail-closed behavior. Run the live check

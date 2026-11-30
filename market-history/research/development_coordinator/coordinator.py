@@ -454,6 +454,20 @@ def sandbox_profile(work, *, writable):
     return str(executable), env, profile
 
 
+def executable_identity(path):
+    """Return a race-resistant identity for an executable used as evidence."""
+    requested = Path(path)
+    canonical = requested.resolve(strict=True)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(canonical, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"Executable is not a regular file: {canonical}")
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    return dict(path=str(canonical), sha256=digest, owner=info.st_uid,
+                mode=stat.S_IMODE(info.st_mode), device=info.st_dev, inode=info.st_ino)
+
+
 def run_scoped_codex(work, root, packet, timeout, record, log, *, reply=None):
     executable, env, profile = sandbox_profile(work, writable=reply is None)
     canary = work.parent / "outside-workspace"

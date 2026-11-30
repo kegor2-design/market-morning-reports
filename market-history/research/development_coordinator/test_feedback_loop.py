@@ -402,7 +402,93 @@ class FeedbackLoopTest(unittest.TestCase):
 class RecoveryTest(unittest.TestCase):
     def plan(self, fixtures=None):
         return dict(fixtures=fixtures or {}, test_ids=["prices.PriceTest.test_close"],
-                    approved_new_test_ids=[], observer="raise SystemExit(1)")
+                    approved_new_test_ids=[])
+
+    def identity(self):
+        return dict(codex=dict(path="/bin/codex", sha256="a" * 64, owner=os.getuid(),
+                               mode=0o755, device=1, inode=2),
+                    observer_python=dict(path=sys.executable, sha256="b" * 64,
+                                         owner=os.getuid(), mode=0o755, device=1, inode=3))
+
+    def test_phase33_recovery_plan_is_data_only(self):
+        malicious = {**self.plan(), "observer": "open('/etc/shadow').read()"}
+        with self.assertRaisesRegex(ValueError, "fields"):
+            feedback_loop.validate_plan(malicious, Path("/checkout"), Path("/git"))
+
+    def test_phase33_plan_open_rejects_symlink_world_writable_and_worktree(self):
+        with TemporaryDirectory() as directory:
+            outer = Path(directory).resolve()
+            root, common = outer / "worktree", outer / "git-common"
+            root.mkdir(); common.mkdir()
+            good = outer / "plan.json"
+            good.write_text(json.dumps(self.plan()))
+            good.chmod(0o600)
+            self.assertEqual(feedback_loop.load_recovery_plan(good, root, common), self.plan())
+            link = outer / "plan-link.json"
+            link.symlink_to(good)
+            with self.assertRaises(OSError):
+                feedback_loop.load_recovery_plan(link, root, common)
+            good.chmod(0o666)
+            with self.assertRaisesRegex(ValueError, "mode-0600"):
+                feedback_loop.load_recovery_plan(good, root, common)
+            internal = root / "plan.json"
+            internal.write_text(json.dumps(self.plan())); internal.chmod(0o600)
+            with self.assertRaisesRegex(ValueError, "outside"):
+                feedback_loop.load_recovery_plan(internal, root, common)
+
+    def test_phase33_all_pass_report_without_worker_execution_fails_closed(self):
+        run = dict(recovery=self.plan())
+        result = self.record("head")
+        result["test"]["observation"]["worker"].update(
+            launched=False, pid=None, returncode=None, launch_error=False)
+        self.assertEqual(feedback_loop.recovery_verdict(run, result, "HEAD"), "evidence")
+
+    def test_phase33_fixed_observer_records_real_worker_and_csv_access(self):
+        with TemporaryDirectory() as directory:
+            work = Path(directory).resolve()
+            fixture = work / "KOSPI.csv"
+            fixture.write_text("date,close\n2020-01-02,10\n")
+            worker = [sys.executable, "-I", "-B", "-S", "-c",
+                      "from pathlib import Path; Path('KOSPI.csv').read_bytes(); "
+                      "print('test_close (prices.PriceTest.test_close) ... ok')"]
+            command = feedback_loop.observer_command(
+                worker, "run-id", "nonce", {"KOSPI.csv": "digest"}, work)
+            result = feedback_loop.c.run_process(
+                command, work, 5, observe_regression=True)
+            self.assertEqual(result["outcome"], "passed")
+            self.assertEqual(result["observation"]["tests"],
+                             {"prices.PriceTest.test_close": "pass"})
+            self.assertEqual(result["observation"]["fixture_access"], ["KOSPI.csv"])
+            self.assertTrue(result["observation"]["worker"]["launched"])
+
+    def test_phase33_executable_identity_change_invalidates_base_head(self):
+        base, head = self.record("base")["test"], self.record("head")["test"]
+        head["regression"]["executable_identities"]["codex"]["inode"] = 99
+        self.assertFalse(feedback_loop.equivalent_regressions(base, head))
+
+    def test_phase33_worker_126_127_are_not_launch_failures(self):
+        run = dict(recovery=self.plan())
+        for code in (126, 127):
+            with self.subTest(code=code):
+                result = self.record("head", code, {self.plan()["test_ids"][0]: "error"})
+                self.assertEqual(feedback_loop.recovery_verdict(run, result, "HEAD"), "code")
+                result["test"]["observation"]["diagnostic"] = {"kind": "environment"}
+                self.assertEqual(feedback_loop.recovery_verdict(run, result, "HEAD"), "evidence")
+
+    def test_phase33_unapproved_code_has_no_host_or_network_grant(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            home, work = root / "home", root / "work"
+            home.mkdir(); work.mkdir()
+            with (patch.dict(os.environ, {"HOME": str(home), "PATH": "/usr/bin", "LANG": "C.UTF-8"},
+                             clear=True),
+                  patch.object(feedback_loop.c.shutil, "which", return_value="/usr/bin/true")):
+                executable, _, profile = feedback_loop.c.sandbox_profile(work, writable=False)
+            self.assertEqual(executable, "/usr/bin/true")
+            self.assertIn("permissions.agent_bridge.network.enabled=false", profile)
+            filesystem = profile[profile.index("-c", 2) + 1]
+            self.assertIn(str(work), filesystem)
+            self.assertNotIn(str(home), filesystem)
 
     def test_phase33_recovers_both_exact_csvs_and_rejects_bad_hash(self):
         data = b"date,close\n2020-01-02,10\n"
@@ -475,13 +561,23 @@ class RecoveryTest(unittest.TestCase):
     def record(self, side, code=0, outcomes=None, diagnostic=None):
         workspace = f"/{side}/sources"
         base = side == "base"
+        worker_argv = ["runner", workspace, "tests"]
+        binding = dict(id=side, nonce=side + "-nonce", commit=side, workspace=workspace,
+                       fixtures={}, environment="env", worker_argv=worker_argv,
+                       worker_argv_sha256=hashlib.sha256(json.dumps(worker_argv).encode()).hexdigest(),
+                       executable_identities=self.identity())
         return dict(test=dict(outcome="failed" if code else "passed", returncode=code,
-                              run_id=side, cwd=f"/{side}", argv=["runner", workspace, "tests"],
+                              run_id=side, cwd=f"/{side}", argv=["observer", side],
                               started_at=1 if base else 3, finished_at=2 if base else 4,
-                              regression=dict(commit=side, workspace=workspace, fixtures={}, environment="env"),
+                              regression=binding,
                               observation=dict(tests=(dict.fromkeys(self.plan()["test_ids"], "pass")
                                                       if outcomes is None else outcomes),
-                                               diagnostic=diagnostic or {})),
+                                               diagnostic=diagnostic or {}, fixture_access=[],
+                                               worker=dict(launched=True, pid=123,
+                                                           argv_sha256=binding["worker_argv_sha256"],
+                                                           returncode=code, run_id=side,
+                                                           nonce=side + "-nonce", launch_error=False))),
+                    executable_identities=self.identity(),
                     diff_check=dict(outcome="passed", returncode=0))
 
     def test_phase33_discovery_requires_exact_ids_and_approved_additions(self):
@@ -587,13 +683,14 @@ class RecoveryTest(unittest.TestCase):
             test = result["test"]
             binding = test["regression"]
             binding.update(id=test["run_id"], loop="loop", side=side, fixtures=manifest)
-            test["observation"]["fixture_tests"] = {"KOSPI.csv": plan["test_ids"][0]}
+            test["observation"]["fixture_access"] = ["KOSPI.csv"]
             prefix = ["/operator/bin/codex", "sandbox", "-C", binding["workspace"], "--"]
             result["test_sandbox"] = dict(argv=prefix + ["probe"], started_at=0, finished_at=0)
             result["csv_check"] = dict(argv=feedback_loop.csv_command(prefix, manifest), cwd=binding["workspace"],
                                        outcome="passed", returncode=0, started_at=0, finished_at=0)
             result["receipt"] = f"/evidence/{side}.json"
             result["recovery_attempts"] = 1
+            result["executable_identities"] = binding["executable_identities"]
             result["regression_launches"] = [dict(binding=binding, command=test["argv"],
                                                   receipt=result["receipt"], status="completed")]
         with patch.object(feedback_loop, "verify_check", return_value="base") as verify:
@@ -603,7 +700,10 @@ class RecoveryTest(unittest.TestCase):
             with self.assertRaisesRegex(feedback_loop.Stop, "CSV integration"):
                 feedback_loop.verify_recovery(Path("/state"), run, {"head": "head"}, head)
             head["csv_check"] = check
-            head["test"]["argv"][-1] = "different"
+            head["test"]["regression"]["worker_argv"][-1] = "different"
+            head["test"]["regression"]["worker_argv_sha256"] = hashlib.sha256(
+                json.dumps(head["test"]["regression"]["worker_argv"]).encode()).hexdigest()
+            head["test"]["observation"]["worker"]["argv_sha256"] = head["test"]["regression"]["worker_argv_sha256"]
             with self.assertRaisesRegex(feedback_loop.Stop, "independent, equivalent"):
                 feedback_loop.verify_recovery(Path("/state"), run, {"head": "head"}, head)
 
@@ -618,7 +718,7 @@ class RecoveryTest(unittest.TestCase):
             executable.chmod(0o700)
             env = dict(PATH=str(host_bin), HOME=str(home), LANG="C.UTF-8")
             run = dict(worktree=str(root / "checkout"), allowed_files=[], test_inputs=[],
-                       deadline=time.time() + 10)
+                       test_argv=["/bin/true"], deadline=time.time() + 10)
             result = {}
             with (patch.dict(os.environ, env, clear=True),
                   self.assertRaises(feedback_loop.Stop) as error):
@@ -652,7 +752,8 @@ class RecoveryTest(unittest.TestCase):
                 approvals[f"data/{source.name}"] = dict(
                     source=str(source), sha256=hashlib.sha256(data).hexdigest())
             run = dict(worktree=str(root / "checkout"), allowed_files=[], test_inputs=[],
-                       deadline=time.time() + 60, recovery=self.plan(approvals))
+                       test_argv=["/bin/true"], deadline=time.time() + 60,
+                       recovery=self.plan(approvals))
             with (patch.dict(os.environ, env, clear=True),
                   patch.object(feedback_loop.c, "directory", return_value=root / "git")):
                 for side in ("BASE", "HEAD"):
@@ -698,6 +799,7 @@ class RecoveryTest(unittest.TestCase):
         run = dict(base="base", head="base", worktree="/checkout", branch="research/test",
                    test_argv=["tests"], run_id="loop", deadline=time.time() + 30, recovery=self.plan())
         result = run.setdefault("baseline", {})
+        result["executable_identities"] = self.identity()
         current = dict(head="base", branch=run["branch"], status="")
         record = self.record("base")["test"]
         c = feedback_loop.c
