@@ -97,6 +97,21 @@ class M1CoordinatorTests(unittest.TestCase):
                          result["stage_attempts"])
         self.assertEqual((self.state / "state.json").read_bytes(), before)
 
+    def test_codex_revise_blocks_before_data_or_research(self):
+        contract = self.contract("PIT_UNVERIFIED")
+        contract["research_class"] = "EXPLORATORY_NON_PIT"
+        contract["planner_mode"] = "codex"
+        contract["budgets"]["max_model_calls"] = 1
+        self.save(contract)
+        review = {"status": "REAL_CODEX_REVIEW_VERIFIED", "codex_calls": 1,
+                  "response_sha256": "c" * 64, "decision": "revise",
+                  "findings": ["Fix the contract"], "next_task": "DATA_CHECK"}
+        with mock.patch.object(m1, "_codex_review", return_value=review):
+            result = m1.run(self.contract_path, self.state)
+        self.assertEqual(result["status"], "FAILED")
+        self.assertEqual(result["last_error"]["category"], "CODE_ERROR")
+        self.assertNotIn("research_result", result)
+
     def test_missing_and_changed_inputs_fail_closed(self):
         contract = self.contract()
         self.save(contract)
@@ -128,12 +143,33 @@ class M1CoordinatorTests(unittest.TestCase):
         contract["budgets"]["max_model_calls"] = 1
         self.save(contract)
         with mock.patch.object(m1, "_codex_review", return_value={
-                "status": "REAL_AI_VERIFIED", "codex_calls": 1,
-                "response_sha256": "a" * 64}):
+                "status": "REAL_CODEX_REVIEW_VERIFIED", "codex_calls": 1,
+                "response_sha256": "a" * 64, "decision": "accept_for_exploration",
+                "findings": ["PIT remains unverified"], "next_task": "DATA_CHECK"}):
             result = m1.run(self.contract_path, self.state)
         self.assertEqual(result["model_calls"], 1)
         self.assertEqual(result["status"], "BLOCKED_DATA")
         self.assertNotIn("research_result", result)
+
+    def test_exploratory_non_pit_completes_without_pit_promotion(self):
+        contract = self.contract("PIT_UNVERIFIED")
+        contract["research_class"] = "EXPLORATORY_NON_PIT"
+        contract["planner_mode"] = "codex"
+        contract["budgets"]["max_model_calls"] = 1
+        self.save(contract)
+        review = {"status": "REAL_CODEX_REVIEW_VERIFIED", "codex_calls": 1,
+                  "response_sha256": "b" * 64, "decision": "accept_for_exploration",
+                  "findings": ["Preserve non-PIT label"],
+                  "next_task": "DATA_CHECK_WITH_CODEX_FINDINGS"}
+        with mock.patch.object(m1, "_codex_review", return_value=review):
+            result = m1.run(self.contract_path, self.state)
+        self.assertEqual(result["status"], "COMPLETED")
+        self.assertEqual(result["final_outcome"], "COMPLETED_EXPLORATORY_NON_PIT")
+        report = json.loads(Path(result["report"]).read_text())
+        self.assertFalse(report["pit"]["pit_verified"])
+        self.assertEqual(report["pit"]["status"], "EXPLORATORY_NON_PIT")
+        self.assertFalse(report["result"]["uncertainty"]["strategy_performance_claim"])
+        self.assertEqual(report["codex_review"]["response_sha256"], "b" * 64)
 
     def test_error_policy_is_bounded(self):
         self.assertEqual(set(m1.ERROR_POLICY), {"DATA_MISSING", "CODE_ERROR", "TEST_ERROR",

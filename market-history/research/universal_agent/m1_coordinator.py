@@ -10,6 +10,7 @@ import csv
 import hashlib
 import json
 import math
+import random
 import statistics
 import subprocess
 import time
@@ -21,6 +22,7 @@ from jsonschema import validate
 from .engine import canonical, locked_state, now, write_state
 
 SCHEMA = Path(__file__).with_name("m1_contract.schema.json")
+CODEX_REVIEW_SCHEMA = Path(__file__).with_name("m1_plan_review.schema.json")
 REPO_ROOT = Path(__file__).resolve().parents[3]
 STAGES = ("CREATED", "PLANNING", "DATA_CHECK", "RESEARCH", "VALIDATION", "REPORT",
           "COMPLETED")
@@ -37,6 +39,10 @@ ERROR_POLICY = {
 
 class DataProblem(ValueError):
     """Reviewed input exists, but its identity, schema, or coverage is unusable."""
+
+
+class PlanRevisionNeeded(ValueError):
+    """A verified Codex review found a contract defect that must not be ignored."""
 
 
 def sha256(path: Path) -> str:
@@ -57,6 +63,23 @@ def load_contract(path: Path) -> tuple[dict, str]:
         raise ValueError("Input path is outside the reviewed read scope")
     if contract["budgets"]["max_model_calls"] == 0 and contract["planner_mode"] == "codex":
         raise ValueError("Codex planning requires a positive model-call budget")
+    evidence_path = contract["input_data"].get("evidence_path")
+    if evidence_path:
+        evidence = Path(evidence_path)
+        if (not evidence.is_absolute() or evidence.is_symlink() or not evidence.is_file()
+                or sha256(evidence) != contract["input_data"].get("evidence_sha256")
+                or evidence.resolve() not in allowed):
+            raise ValueError("Input evidence is missing, linked, or changed")
+    review_evidence = contract.get("codex_review_evidence")
+    if review_evidence:
+        review_path = Path(review_evidence["path"])
+        if (not review_path.is_absolute() or review_path.is_symlink() or not review_path.is_file()
+                or sha256(review_path) != review_evidence["sha256"]):
+            raise ValueError("Codex review evidence is missing, linked, or changed")
+        review = json.loads(review_path.read_text())
+        validate(review, json.loads(CODEX_REVIEW_SCHEMA.read_text()))
+        if review["decision"] != review_evidence["decision"]:
+            raise ValueError("Codex review decision binding changed")
     return contract, hashlib.sha256(raw).hexdigest()
 
 
@@ -121,10 +144,15 @@ def _rows(contract: dict) -> tuple[list[dict], dict]:
 def _pit_gate(contract: dict, rows: list[dict]) -> dict:
     pit = contract["pit"]
     if pit["status"] != "VERIFIED":
-        return {"ok": False, "status": pit["status"], "reason": pit["evidence"]}
+        exploratory = contract.get("research_class", "STRICT_PIT") == "EXPLORATORY_NON_PIT"
+        return {"ok": False, "ok_for_exploration": exploratory,
+                "status": "EXPLORATORY_NON_PIT" if exploratory else pit["status"],
+                "pit_verified": False, "reason": pit["evidence"],
+                "historical_revision_risk": "UNRESOLVED"}
     if pit["decision_lag_sessions"] < 1 or pit["feature_uses_through"] != "PRIOR_CLOSE":
         return {"ok": False, "status": "INVALID", "reason": "Feature timing is not lagged"}
-    return {"ok": True, "status": "VERIFIED", "rows": len(rows),
+    return {"ok": True, "ok_for_exploration": True, "status": "VERIFIED",
+            "pit_verified": True, "rows": len(rows),
             "decision_lag_sessions": pit["decision_lag_sessions"],
             "semantic_limit": "Verifies declared availability and lag, not assertion meaning"}
 
@@ -144,47 +172,88 @@ def calculate(contract: dict, rows: list[dict]) -> dict:
         # Signal at row i uses returns ending at i-1; the outcome starts at i.
         volatility = statistics.pstdev(returns[i - lookback - 1:i - 1])
         outcome = int(closes[i + horizon] / closes[i] - 1 <= spec["decline_threshold"])
-        observations.append((rows[i]["date"], volatility, outcome))
-    train = [item for item in observations if item[0] <= spec["train_end"]]
+        observations.append((rows[i]["date"], rows[i + horizon]["date"], volatility, outcome))
+    train = [item for item in observations if item[1] <= spec["train_end"]]
     valid = [item for item in observations if spec["validation_start"] <= item[0]
-             <= spec["validation_end"]]
+             and item[1] <= spec["validation_end"]]
     if len(train) < 252 or len(valid) < 100:
         raise ValueError("Chronological train or validation sample is insufficient")
-    threshold = _quantile([item[1] for item in train], spec["signal_quantile"])
-    prior = (1 + sum(item[2] for item in train)) / (2 + len(train))
-    high = [item[2] for item in train if item[1] >= threshold]
-    low = [item[2] for item in train if item[1] < threshold]
+    threshold = _quantile([item[2] for item in train], spec["signal_quantile"])
+    prior = (1 + sum(item[3] for item in train)) / (2 + len(train))
+    high = [item[3] for item in train if item[2] >= threshold]
+    low = [item[3] for item in train if item[2] < threshold]
     probabilities = {
         False: (sum(low) + 2 * prior) / (len(low) + 2),
         True: (sum(high) + 2 * prior) / (len(high) + 2),
     }
 
-    def score(sample: list[tuple[str, float, int]]) -> dict:
-        predicted = [(probabilities[v >= threshold], y, v >= threshold, day)
-                     for day, v, y in sample]
-        labels = [(p >= spec["classification_cutoff"], y) for p, y, _, _ in predicted]
+    def score(sample: list[tuple[str, str, float, int]]) -> dict:
+        predicted = [(probabilities[v >= threshold], y, v >= threshold, day, end_day)
+                     for day, end_day, v, y in sample]
+        labels = [(p >= spec["classification_cutoff"], y) for p, y, _, _, _ in predicted]
         tp = sum(p and y for p, y in labels); fp = sum(p and not y for p, y in labels)
         fn = sum(not p and y for p, y in labels); tn = len(labels) - tp - fp - fn
         yearly = {}
-        for p, y, signal, day in predicted:
+        for p, y, signal, day, _ in predicted:
             entry = yearly.setdefault(day[:4], {"n": 0, "events": 0, "signals": 0})
             entry["n"] += 1; entry["events"] += y; entry["signals"] += signal
+        event_rate = (tp + fn) / len(predicted)
+        center = (event_rate + 1.96**2 / (2 * len(predicted))) / \
+            (1 + 1.96**2 / len(predicted))
+        radius = 1.96 * math.sqrt(event_rate * (1 - event_rate) / len(predicted)
+            + 1.96**2 / (4 * len(predicted)**2)) / (1 + 1.96**2 / len(predicted))
+        losses = [(prior - y) ** 2 - (p - y) ** 2 for p, y, _, _, _ in predicted]
+        brier = statistics.fmean((p - y) ** 2 for p, y, _, _, _ in predicted)
+        baseline_brier = statistics.fmean((prior - y) ** 2 for _, y, _, _, _ in predicted)
+        def bootstrap_ci(block: int) -> list[float]:
+            rng = random.Random(block)
+            replicates = []
+            for _ in range(spec.get("bootstrap_replicates", 500)):
+                sampled = []
+                while len(sampled) < len(losses):
+                    start = rng.randrange(0, max(1, len(losses) - block + 1))
+                    sampled.extend(losses[start:start + block])
+                replicates.append(statistics.fmean(sampled[:len(losses)]))
+            return [_quantile(replicates, 0.025), _quantile(replicates, 0.975)]
+        block = spec.get("bootstrap_block_sessions", max(lookback, horizon))
+        ci = bootstrap_ci(block)
+        sensitivity = {str(value): bootstrap_ci(value)
+                       for value in spec.get("bootstrap_sensitivity_blocks", [])}
         return {
-            "n": len(predicted), "events": tp + fn, "signals": sum(s for _, _, s, _ in predicted),
+            "n": len(predicted), "events": tp + fn,
+            "high_volatility_regime_count": sum(s for _, _, s, _, _ in predicted),
+            "predicted_alerts": sum(p for p, _ in labels),
             "false_alarms": fp, "misses": fn,
             "false_alarm_rate": fp / (fp + tn) if fp + tn else None,
             "miss_rate": fn / (fn + tp) if fn + tp else None,
-            "brier": statistics.fmean((p - y) ** 2 for p, y, _, _ in predicted),
-            "baseline_brier": statistics.fmean((prior - y) ** 2 for _, y, _, _ in predicted),
+            "event_rate": event_rate,
+            "event_rate_95ci_wilson": [max(0, center - radius), min(1, center + radius)],
+            "brier": brier, "baseline_brier": baseline_brier,
+            "brier_improvement": baseline_brier - brier,
+            "brier_improvement_block_bootstrap_95ci": ci,
+            "brier_improvement_block_sensitivity_95ci": sensitivity,
+            "bootstrap_block_sessions": block,
+            "bootstrap_replicates": spec.get("bootstrap_replicates", 500),
             "yearly": yearly,
         }
     validation = score(valid)
-    supported = validation["brier"] + spec["minimum_brier_improvement"] \
-        <= validation["baseline_brier"]
+    point_supported = validation["brier_improvement"] > spec["minimum_brier_improvement"]
+    uncertainty_supported = validation["brier_improvement_block_bootstrap_95ci"][0] > 0
+    supported = point_supported and (uncertainty_supported or
+        not spec.get("require_positive_uncertainty_bound", False))
+    conclusion = ("SUPPORTED" if supported else "INCONCLUSIVE" if point_supported
+                  else "NOT_SUPPORTED")
     return {"indicator": "lagged_prior_close_volatility", "threshold": threshold,
             "training_n": len(train), "training_event_prior": prior,
             "validation": validation, "hypothesis_supported": supported,
-            "conclusion": "SUPPORTED" if supported else "NOT_SUPPORTED"}
+            "conclusion": conclusion,
+            "timing": {"feature_window": "returns ending at t-1",
+                       "decision": "after t-1 close with one-session lag",
+                       "outcome": "close t through close t+5",
+                       "future_leakage_check": "PASS_BY_FIXED_INDEX_BOUNDS"},
+            "uncertainty": {"historical_revision_risk": "UNRESOLVED_WHEN_NON_PIT",
+                            "strategy_performance_claim": False,
+                            "multiple_hypothesis_adjustment": "NOT_APPLICABLE_SINGLE_FIXED_TEST"}}
 
 
 def _independent_verify(contract: dict, rows: list[dict], result: dict) -> dict:
@@ -197,13 +266,57 @@ def _independent_verify(contract: dict, rows: list[dict], result: dict) -> dict:
 
 def _codex_review(contract: dict, state_dir: Path) -> dict:
     if contract["planner_mode"] != "codex":
+        evidence = contract.get("codex_review_evidence")
+        if evidence:
+            review = json.loads(Path(evidence["path"]).read_text())
+            return {"status": "VERIFIED_PRIOR_CODEX_REVIEW", "codex_calls": 0,
+                    "response_sha256": evidence["sha256"], "decision": review["decision"],
+                    "findings": review["findings"], "next_task": "DATA_CHECK_AFTER_REVISION",
+                    "revision_response": evidence["revision_response"]}
         return {"status": "DETERMINISTIC_REVIEWED_CONTRACT", "codex_calls": 0}
-    from .isolated_codex import generate
-    (state_dir / "codex").mkdir(mode=0o700, parents=True, exist_ok=True)
-    result = generate(contract["objective"] + "\nHypothesis: " + contract["hypothesis"],
-                      state_dir / "codex", timeout=min(90, contract["budgets"]["max_seconds"]))
-    return {key: result.get(key) for key in
-            ("status", "codex_calls", "model", "prompt_sha256", "response_sha256", "reason")}
+    from .isolated_codex import _try_reserve_request, call_structured
+    work = state_dir / "codex"
+    work.mkdir(mode=0o700, parents=True, exist_ok=True)
+    prompt = ("Review this fixed offline exploratory research contract. Identify timing, leakage, "
+              "baseline, uncertainty, and non-PIT labeling issues. Do not use tools, write code, "
+              "or claim PIT verification. Return only the requested JSON. Contract: "
+              + json.dumps(contract, sort_keys=True))
+    prompt_sha = hashlib.sha256(prompt.encode()).hexdigest()
+    schema_sha = sha256(CODEX_REVIEW_SCHEMA)
+    request_path, response_path = work / "m1_plan_request.json", work / "m1_plan_review.json"
+    if request_path.exists():
+        request = json.loads(request_path.read_text())
+        if request.get("prompt_sha256") != prompt_sha or request.get("schema_sha256") != schema_sha:
+            raise RuntimeError("Prior Codex review binding changed")
+        if not response_path.is_file() or request.get("status") != "VERIFIED":
+            raise RuntimeError("Prior Codex review outcome is uncertain")
+    else:
+        request = {"status": "RUNNING", "prompt_sha256": prompt_sha,
+                   "schema_sha256": schema_sha, "called_at_utc": now(), "codex_calls": 1}
+        if not _try_reserve_request(request_path, request):
+            raise RuntimeError("Codex review reservation raced")
+        try:
+            completed = call_structured(prompt, CODEX_REVIEW_SCHEMA, response_path.name, work,
+                                        timeout=min(90, contract["budgets"]["max_seconds"]))
+        except Exception as exc:
+            request.update(status="ENVIRONMENT_BLOCKED", reason=type(exc).__name__)
+            write_state(request_path, request)
+            raise RuntimeError("Codex review launch failed") from exc
+        request.update(exit_code=completed.returncode,
+                       status="RETURNED" if completed.returncode == 0 else "ENVIRONMENT_BLOCKED",
+                       diagnostic=(completed.stderr or completed.stdout)[-2000:])
+        write_state(request_path, request)
+        if completed.returncode != 0 or not response_path.is_file():
+            raise RuntimeError("Codex review did not return a structured artifact")
+    review = json.loads(response_path.read_text())
+    validate(review, json.loads(CODEX_REVIEW_SCHEMA.read_text()))
+    response_sha = sha256(response_path)
+    request.update(status="VERIFIED", response_sha256=response_sha)
+    write_state(request_path, request)
+    return {"status": "REAL_CODEX_REVIEW_VERIFIED", "codex_calls": 1,
+            "prompt_sha256": prompt_sha, "response_sha256": response_sha,
+            "decision": review["decision"], "findings": review["findings"],
+            "next_task": "DATA_CHECK_WITH_CODEX_FINDINGS"}
 
 
 def _fail(state: dict, category: str, message: str, max_retries: int) -> None:
@@ -254,8 +367,12 @@ def run(contract_path: Path, state_dir: Path, *, max_steps: int = 20) -> dict:
                     if state["model_calls"] + calls > contract["budgets"]["max_model_calls"]:
                         raise RuntimeError("Model-call budget exceeded")
                     state["model_calls"] += calls
-                    if contract["planner_mode"] == "codex" and review["status"] != "REAL_AI_VERIFIED":
+                    if (contract["planner_mode"] == "codex" and
+                            review["status"] != "REAL_CODEX_REVIEW_VERIFIED"):
                         raise RuntimeError("Codex planning review unavailable: " + str(review))
+                    if contract["planner_mode"] == "codex" and review["decision"] == "revise":
+                        state["evidence"]["codex_revision_required"] = review
+                        raise PlanRevisionNeeded("Verified Codex review requires contract revision")
                     _transition(state, "PLANNING", "Research contract and bounded plan accepted", review)
                 elif stage == "PLANNING":
                     _transition(state, "DATA_CHECK", "Proceed to deterministic input and PIT checks",
@@ -265,7 +382,7 @@ def run(contract_path: Path, state_dir: Path, *, max_steps: int = 20) -> dict:
                     pit = _pit_gate(contract, rows)
                     state["evidence"]["input"] = source
                     state["evidence"]["pit"] = pit
-                    if not pit["ok"]:
+                    if not pit["ok"] and not pit.get("ok_for_exploration"):
                         state["last_error"] = {"category": "DATA_MISSING",
                             "message": "PIT evidence is insufficient", **ERROR_POLICY["DATA_MISSING"]}
                         _transition(state, "BLOCKED_DATA", "PIT evidence is insufficient")
@@ -285,12 +402,21 @@ def run(contract_path: Path, state_dir: Path, *, max_steps: int = 20) -> dict:
                     _transition(state, "REPORT", "Independent recomputation matched", verified)
                 elif stage == "REPORT":
                     conclusion = state["research_result"]["conclusion"]
-                    outcome = "COMPLETED_VERIFIED" if conclusion == "SUPPORTED" else "COMPLETED_NEGATIVE"
+                    exploratory = contract.get("research_class", "STRICT_PIT") == \
+                        "EXPLORATORY_NON_PIT"
+                    outcome = ("COMPLETED_EXPLORATORY_NON_PIT" if exploratory else
+                               "COMPLETED_VERIFIED" if conclusion == "SUPPORTED" else
+                               "COMPLETED_NEGATIVE")
                     report = {"schema_version": 1, "job_id": state["job_id"], "outcome": outcome,
                               "contract_sha256": digest, "input": state["evidence"]["input"],
                               "pit": state["evidence"]["pit"], "result": state["research_result"],
                               "validation": state["evidence"]["VALIDATION"],
-                              "model_calls": state["model_calls"], "generated_at_utc": now()}
+                              "model_calls": state["model_calls"],
+                              "codex_review": state["evidence"].get("CREATED"),
+                              "limitations": (["Historical first-availability and revision vintages "
+                                  "are unverified; this is not PIT-validated strategy performance."]
+                                  if exploratory else []),
+                              "generated_at_utc": now()}
                     report_path = state_dir / "final_report.json"
                     write_state(report_path, report)
                     state["report"] = str(report_path)
@@ -301,6 +427,8 @@ def run(contract_path: Path, state_dir: Path, *, max_steps: int = 20) -> dict:
                 _fail(state, "DATA_MISSING", str(exc), contract["budgets"]["max_retries"])
             except AssertionError as exc:
                 _fail(state, "TEST_ERROR", str(exc), contract["budgets"]["max_retries"])
+            except PlanRevisionNeeded as exc:
+                _fail(state, "CODE_ERROR", str(exc), 0)
             except (ValueError, ArithmeticError, csv.Error) as exc:
                 _fail(state, "CODE_ERROR", str(exc), contract["budgets"]["max_retries"])
             except (OSError, RuntimeError) as exc:

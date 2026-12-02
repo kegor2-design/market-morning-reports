@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "job_id": "kospi_short_decline_m11_exploratory",
+  "objective": "Evaluate one lagged volatility indicator for five-session KOSPI decline risk as explicitly non-PIT exploratory research.",
+  "hypothesis": "High volatility over the twenty returns ending before the decision close predicts a KOSPI decline of at least three percent over the next five sessions.",
+  "input_data": {
+    "path": "/home/kegor2/market-morning-reports-autonomous-m1/market-history/research/daily-index-validation-20261021/naver_kospi_daily.csv",
+    "source": "NAVER_HASHED_LOCAL collected 2026-10-21; KRX official historical vintage unavailable",
+    "sha256": "b243b958aae4ac360527f8d85e38c2696b8be4379bd77a0833ef977ec2595ae3",
+    "minimum_rows": 7000,
+    "evidence_path": "/home/kegor2/market-morning-reports-autonomous-m1/market-history/research/universal_agent/m11_kospi_data_evidence.json",
+    "evidence_sha256": "8ab2382f39b1f222e791d1f67c8422903f08b5d186cf7d69c2073632686808da"
+  },
+  "pit": {
+    "status": "PIT_UNVERIFIED",
+    "evidence": "Historical rows were collected as one 2026 snapshot; first-publication timestamps and revision vintages are unavailable.",
+    "feature_uses_through": "PRIOR_CLOSE",
+    "decision_lag_sessions": 1,
+    "required_action": "Provide a licensed KRX or equivalent observation-level vintage archive for strict PIT research."
+  },
+  "research_period": {"start": "2010-01-04", "end": "2025-12-31"},
+  "criteria": {
+    "success": "Exploratory validation Brier improvement is strictly positive and its fixed-block bootstrap 95% lower bound is above zero.",
+    "failure": "The fixed exploratory indicator does not improve on the baseline.",
+    "uncertainty": "Historical revisions and first availability are unverified; no PIT strategy claim is permitted."
+  },
+  "budgets": {"max_seconds": 300, "max_model_calls": 0, "max_retries": 1},
+  "permissions": {
+    "read_paths": [
+      "/home/kegor2/market-morning-reports-autonomous-m1/market-history/research/daily-index-validation-20261021/naver_kospi_daily.csv",
+      "/home/kegor2/market-morning-reports-autonomous-m1/market-history/research/universal_agent/m11_kospi_data_evidence.json",
+      "/home/kegor2/market-morning-reports-autonomous-m1/market-history/research/universal_agent/m11_codex_plan_review.json"
+    ],
+    "network": false,
+    "production_access": false
+  },
+  "outputs": ["state.json", "final_report.json", "blocked_report.json"],
+  "planner_mode": "deterministic",
+  "research_class": "EXPLORATORY_NON_PIT",
+  "codex_review_evidence": {
+    "path": "/home/kegor2/market-morning-reports-autonomous-m1/market-history/research/universal_agent/m11_codex_plan_review.json",
+    "sha256": "61d5c1c2a3034a618ec49babeb33cdc7406532f6cf56290453852924d2b1735e",
+    "decision": "revise",
+    "revision_response": "Applied the verified Codex findings to label censoring, baseline and probability formulas, strict and inconclusive outcomes, bootstrap details and sensitivity, timing, permissions, and non-PIT output labels before this deterministic rerun."
+  },
+  "experiment": {
+    "lookback_sessions": 20,
+    "horizon_sessions": 5,
+    "decline_threshold": -0.03,
+    "signal_quantile": 0.8,
+    "classification_cutoff": 0.5,
+    "train_end": "2018-12-31",
+    "validation_start": "2019-01-01",
+    "validation_end": "2025-12-31",
+    "minimum_brier_improvement": 0.0,
+    "bootstrap_block_sessions": 20,
+    "bootstrap_replicates": 1000,
+    "bootstrap_sensitivity_blocks": [5, 60],
+    "require_positive_uncertainty_bound": true,
+    "timing_spec": "For signal row t, use exactly twenty close-to-close returns ending at t-1; decide after the t-1 close and label the close-t to close-(t+5) return.",
+    "calendar_policy": "Use ordered observed provider sessions only, never impute a missing session, and retain the limitation that official KRX calendar completeness is unverified.",
+    "preprocessing_policy": "Reject invalid closes; fit the volatility quantile, prior, smoothing, and probability mapping only on labels fully realized by train_end; freeze all quantities before validation and never tune on validation.",
+    "baseline_spec": "Use one frozen probability for every validation row: (1 + training events) / (2 + eligible training rows), a predeclared Beta(1,1) smoothed training event rate.",
+    "probability_mapping": "Split eligible training labels by the frozen 0.8 volatility quantile and use (bin events + 2 * frozen prior) / (bin rows + 2) for the low and high bins; freeze both probabilities before validation.",
+    "bootstrap_spec": "Use deterministic moving-block bootstrap percentile intervals with 1000 replicates, seed equal to block length, primary 20-session blocks, and 5- and 60-session sensitivity blocks; sample contiguous blocks with replacement and truncate the last block to validation length.",
+    "validation_endpoint_policy": "Include a validation signal row only when both its forecast origin t and full t+5 outcome endpoint are no later than validation_end; never use censored labels.",
+    "outcome_policy": "SUPPORTED requires point improvement above zero and primary bootstrap lower bound above zero; positive point improvement with a nonpositive lower bound is INCONCLUSIVE; nonpositive point improvement is NOT_SUPPORTED."
+  }
+}

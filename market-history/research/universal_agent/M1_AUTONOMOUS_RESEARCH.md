@@ -19,7 +19,7 @@ calculation, validation, or completion. The deterministic Coordinator owns those
 gates. Execution integrity (hashes and independent recomputation) is distinct
 from the semantic validity of the fixed assertion, which remains a review claim.
 When `planner_mode` is `codex`, the state directory must be under the existing
-`market-history/.universal_private` isolation root; an unavailable secure caller
+repository-root `.universal_private` isolation root; an unavailable secure caller
 is an environment failure and is never bypassed.
 
 The checked-in KOSPI contract deliberately records `PIT_UNVERIFIED`. The local
@@ -27,6 +27,12 @@ snapshot has a reviewed SHA256 but was collected in 2026 as a historical series;
 first-publication timestamps and revision vintages are unavailable. M1 therefore
 checks the real file and blocks before calculation instead of presenting an
 exploratory result as PIT-valid research.
+
+M1.1 adds a separate `EXPLORATORY_NON_PIT` contract without changing that strict
+contract. It may calculate only after preserving the non-PIT grade, a one-session
+lag, fixed chronological splits, input/evidence hashes, independent recomputation,
+and an explicit historical-revision warning. Its completion outcome is
+`COMPLETED_EXPLORATORY_NON_PIT`, never `COMPLETED_VERIFIED`.
 
 Run on this host:
 

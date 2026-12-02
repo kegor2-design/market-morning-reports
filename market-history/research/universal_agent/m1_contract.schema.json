@@ -17,7 +17,9 @@
         "path": {"type": "string", "minLength": 1},
         "source": {"type": "string", "minLength": 1},
         "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-        "minimum_rows": {"type": "integer", "minimum": 252}
+        "minimum_rows": {"type": "integer", "minimum": 252},
+        "evidence_path": {"type": "string"},
+        "evidence_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
       }
     },
     "pit": {
@@ -61,6 +63,17 @@
     "outputs": {"type": "array", "minItems": 1, "uniqueItems": true,
       "items": {"enum": ["state.json", "final_report.json", "blocked_report.json"]}},
     "planner_mode": {"enum": ["deterministic", "codex"]},
+    "research_class": {"enum": ["STRICT_PIT", "EXPLORATORY_NON_PIT"]},
+    "codex_review_evidence": {
+      "type": "object", "additionalProperties": false,
+      "required": ["path", "sha256", "decision", "revision_response"],
+      "properties": {
+        "path": {"type": "string"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "decision": {"const": "revise"},
+        "revision_response": {"type": "string", "minLength": 20}
+      }
+    },
     "experiment": {
       "type": "object", "additionalProperties": false,
       "required": ["lookback_sessions", "horizon_sessions", "decline_threshold",
@@ -76,6 +89,19 @@
         "validation_start": {"type": "string", "format": "date"},
         "validation_end": {"type": "string", "format": "date"},
         "minimum_brier_improvement": {"type": "number", "minimum": 0, "maximum": 1}
+        ,"bootstrap_block_sessions": {"type": "integer", "minimum": 2, "maximum": 60}
+        ,"bootstrap_replicates": {"type": "integer", "minimum": 100, "maximum": 2000}
+        ,"bootstrap_sensitivity_blocks": {"type": "array", "minItems": 1,
+          "uniqueItems": true, "items": {"type": "integer", "minimum": 2, "maximum": 120}}
+        ,"require_positive_uncertainty_bound": {"type": "boolean"}
+        ,"timing_spec": {"type": "string", "minLength": 20}
+        ,"calendar_policy": {"type": "string", "minLength": 20}
+        ,"preprocessing_policy": {"type": "string", "minLength": 20}
+        ,"baseline_spec": {"type": "string", "minLength": 20}
+        ,"probability_mapping": {"type": "string", "minLength": 20}
+        ,"bootstrap_spec": {"type": "string", "minLength": 20}
+        ,"validation_endpoint_policy": {"type": "string", "minLength": 20}
+        ,"outcome_policy": {"type": "string", "minLength": 20}
       }
     }
   }
