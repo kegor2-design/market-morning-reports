@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "job_id", "objective", "hypothesis", "input_data",
+    "pit", "research_period", "criteria", "budgets", "permissions", "outputs",
+    "planner_mode", "experiment"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "job_id": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{2,63}$"},
+    "objective": {"type": "string", "minLength": 10, "maxLength": 1000},
+    "hypothesis": {"type": "string", "minLength": 10, "maxLength": 1000},
+    "input_data": {
+      "type": "object", "additionalProperties": false,
+      "required": ["path", "source", "sha256", "minimum_rows"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "source": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "minimum_rows": {"type": "integer", "minimum": 252}
+      }
+    },
+    "pit": {
+      "type": "object", "additionalProperties": false,
+      "required": ["status", "evidence", "feature_uses_through", "decision_lag_sessions",
+        "required_action"],
+      "properties": {
+        "status": {"enum": ["VERIFIED", "PIT_UNVERIFIED", "REJECTED"]},
+        "evidence": {"type": "string", "minLength": 1},
+        "feature_uses_through": {"enum": ["PRIOR_CLOSE"]},
+        "decision_lag_sessions": {"type": "integer", "minimum": 1, "maximum": 5},
+        "required_action": {"type": "string", "minLength": 1}
+      }
+    },
+    "research_period": {
+      "type": "object", "additionalProperties": false,
+      "required": ["start", "end"],
+      "properties": {"start": {"type": "string", "format": "date"},
+        "end": {"type": "string", "format": "date"}}
+    },
+    "criteria": {
+      "type": "object", "additionalProperties": false,
+      "required": ["success", "failure", "uncertainty"],
+      "properties": {"success": {"type": "string"}, "failure": {"type": "string"},
+        "uncertainty": {"type": "string"}}
+    },
+    "budgets": {
+      "type": "object", "additionalProperties": false,
+      "required": ["max_seconds", "max_model_calls", "max_retries"],
+      "properties": {"max_seconds": {"type": "integer", "minimum": 10, "maximum": 600},
+        "max_model_calls": {"type": "integer", "minimum": 0, "maximum": 1},
+        "max_retries": {"type": "integer", "minimum": 0, "maximum": 2}}
+    },
+    "permissions": {
+      "type": "object", "additionalProperties": false,
+      "required": ["read_paths", "network", "production_access"],
+      "properties": {"read_paths": {"type": "array", "minItems": 1, "uniqueItems": true,
+        "items": {"type": "string"}}, "network": {"const": false},
+        "production_access": {"const": false}}
+    },
+    "outputs": {"type": "array", "minItems": 1, "uniqueItems": true,
+      "items": {"enum": ["state.json", "final_report.json", "blocked_report.json"]}},
+    "planner_mode": {"enum": ["deterministic", "codex"]},
+    "experiment": {
+      "type": "object", "additionalProperties": false,
+      "required": ["lookback_sessions", "horizon_sessions", "decline_threshold",
+        "signal_quantile", "classification_cutoff", "train_end", "validation_start",
+        "validation_end", "minimum_brier_improvement"],
+      "properties": {
+        "lookback_sessions": {"type": "integer", "minimum": 5, "maximum": 60},
+        "horizon_sessions": {"type": "integer", "minimum": 1, "maximum": 20},
+        "decline_threshold": {"type": "number", "minimum": -0.2, "maximum": -0.005},
+        "signal_quantile": {"type": "number", "minimum": 0.5, "maximum": 0.99},
+        "classification_cutoff": {"type": "number", "minimum": 0, "maximum": 1},
+        "train_end": {"type": "string", "format": "date"},
+        "validation_start": {"type": "string", "format": "date"},
+        "validation_end": {"type": "string", "format": "date"},
+        "minimum_brier_improvement": {"type": "number", "minimum": 0, "maximum": 1}
+      }
+    }
+  }
+}

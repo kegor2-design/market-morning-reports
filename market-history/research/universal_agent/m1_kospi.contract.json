@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "job_id": "kospi_short_decline_m1",
+  "objective": "Evaluate one lagged volatility indicator for five-session KOSPI decline risk without future leakage.",
+  "hypothesis": "High volatility over the twenty returns ending before the decision close predicts a KOSPI decline of at least three percent over the next five sessions.",
+  "input_data": {
+    "path": "/home/kegor2/market-morning-reports-phase32b-verify-base/market-history/research/daily-index-validation-20261021/naver_kospi_daily.csv",
+    "source": "NAVER_HASHED_LOCAL collected 2026-10-21; KRX official verification unavailable",
+    "sha256": "b243b958aae4ac360527f8d85e38c2696b8be4379bd77a0833ef977ec2595ae3",
+    "minimum_rows": 7000
+  },
+  "pit": {
+    "status": "PIT_UNVERIFIED",
+    "evidence": "Historical rows were collected as one 2026 snapshot; first-publication timestamps and revision vintages are unavailable.",
+    "feature_uses_through": "PRIOR_CLOSE",
+    "decision_lag_sessions": 1,
+    "required_action": "Provide a licensed KRX or equivalent snapshot with per-observation first-availability and revision-vintage evidence."
+  },
+  "research_period": {"start": "2010-01-04", "end": "2025-12-31"},
+  "criteria": {
+    "success": "PIT passes and validation Brier score improves on the training event-prior baseline.",
+    "failure": "PIT passes but the fixed indicator does not improve on the baseline.",
+    "uncertainty": "PIT, source identity, chronological coverage, or independent recomputation is insufficient."
+  },
+  "budgets": {"max_seconds": 120, "max_model_calls": 0, "max_retries": 1},
+  "permissions": {
+    "read_paths": [
+      "/home/kegor2/market-morning-reports-phase32b-verify-base/market-history/research/daily-index-validation-20261021/naver_kospi_daily.csv"
+    ],
+    "network": false,
+    "production_access": false
+  },
+  "outputs": ["state.json", "final_report.json", "blocked_report.json"],
+  "planner_mode": "deterministic",
+  "experiment": {
+    "lookback_sessions": 20,
+    "horizon_sessions": 5,
+    "decline_threshold": -0.03,
+    "signal_quantile": 0.8,
+    "classification_cutoff": 0.5,
+    "train_end": "2018-12-31",
+    "validation_start": "2019-01-01",
+    "validation_end": "2025-12-31",
+    "minimum_brier_improvement": 0.0
+  }
+}
