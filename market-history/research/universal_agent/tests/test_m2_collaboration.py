@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from universal_agent import m2_collaboration as m2
@@ -135,6 +136,14 @@ class M2CollaborationTests(unittest.TestCase):
         self.assertEqual(observed, [(1, 1, "RESERVED")])
         self.assertEqual(state["actual_codex_calls"], 0)
         self.assertEqual(state["model_calls_reserved"], 1)
+
+    def test_failure_diagnostic_preserves_redacted_process_tail(self):
+        completed = SimpleNamespace(
+            stderr="discarded-prefix-" * 80 + "\nERROR: output schema rejected",
+            stdout="")
+        diagnostic = m2._diagnostic(completed)
+        self.assertIn("ERROR: output schema rejected", diagnostic)
+        self.assertNotIn("discarded-prefix-" * 40, diagnostic)
 
 
 if __name__ == "__main__":

@@ -99,6 +99,12 @@ def _session_id(completed: subprocess.CompletedProcess) -> str | None:
     return match.group(1) if match else None
 
 
+def _diagnostic(completed: subprocess.CompletedProcess) -> str:
+    """Redact the failure tail without losing it to redact's 500-byte bound."""
+    combined = (completed.stderr or "") + "\n" + (completed.stdout or "")
+    return redact(combined[-500:])
+
+
 def call_codex_review(state_dir: Path, call_number: int, prompt: str,
                       timeout: int) -> dict:
     """Execute or recover one reserved real call; never replay uncertainty."""
@@ -142,8 +148,7 @@ def call_codex_review(state_dir: Path, call_number: int, prompt: str,
     request.update(ended_at_utc=now(), exit_code=completed.returncode,
                    execution_status="RETURNED" if completed.returncode == 0 else "FAILED",
                    session_id=_session_id(completed),
-                   diagnostic=redact(((completed.stderr or "") + "\n" +
-                                      (completed.stdout or ""))[-2000:]))
+                   diagnostic=_diagnostic(completed))
     if completed.returncode != 0 or not response_path.is_file():
         request["status"] = "FAILED"
         write_state(request_path, request)

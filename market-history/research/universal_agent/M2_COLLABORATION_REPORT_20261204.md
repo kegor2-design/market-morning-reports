@@ -43,8 +43,19 @@ Both empty response files have SHA256
 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
 The two immutable request reservations and terminal checkpoints suppress an
 automatic duplicate. The first attempt lacked a retained diagnostic; the second
-retained a redacted diagnostic and copied session/exit fields into the parent
-checkpoint. No authentication material is present in tracked evidence.
+copied session/exit fields into the parent checkpoint, but a redaction-order bug
+kept the beginning rather than the end of the bounded diagnostic and therefore
+lost the actionable CLI error. That bug is now fixed and covered by a unit test;
+the historical raw output cannot be reconstructed. No authentication material
+is present in tracked evidence.
+
+Post-failure `codex doctor --json` checks on CLI 0.173.0 passed authentication,
+configuration loading, provider HTTP reachability, and Responses WebSocket
+handshake. Running the same redacted doctor inside the exact Bubblewrap mounts
+also passed auth, config, HTTP, and WebSocket checks. The two ephemeral sessions
+were absent from the local state/log/history databases as expected, so their
+discarded process output could not be recovered. The precise exit-1 cause
+therefore remains unverified rather than being attributed to auth or network.
 
 ## Tests
 
@@ -52,8 +63,10 @@ Test IDs were collected from the current loaders before relying on historical
 counts.
 
 - Universal Agent BASE: 227 collected/executed, 10 failures, 0 errors, 0 skips.
-- Universal Agent HEAD: 234 collected/executed, 10 failures, 0 errors, 0 skips.
-- ID delta: 7 new M2 tests, 0 missing BASE tests. All 7 M2 tests pass.
+- Universal Agent final HEAD: 235 collected/executed, 10 failures, 0 errors,
+  0 skips.
+- Final ID delta: 8 new M2 tests, 0 missing BASE tests. All 8 M2 tests pass.
+- Focused final M2 + M1 + isolated-Codex regression: 26 passed.
 - Regime190 BASE and HEAD: 55 IDs collected in both; unittest reports 50 run,
   3 failures and 8 errors in both because one failing `setUpClass` prevents five
   test methods from running.

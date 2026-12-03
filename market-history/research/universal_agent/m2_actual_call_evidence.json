@@ -59,5 +59,16 @@
   "strategy_validation_claim": false,
   "user_additional_prompts": 0,
   "platform_permission_approvals": 2,
-  "next_action": "Do not call Codex again under this demonstration budget; diagnose the CLI exit outside the M2 call budget before a separately approved experiment."
+  "post_failure_diagnosis": {
+    "codex_cli_version": "0.173.0",
+    "host_doctor_auth": "OK",
+    "host_doctor_provider_http": "OK",
+    "host_doctor_responses_websocket": "OK",
+    "identical_bubblewrap_doctor_auth": "OK",
+    "identical_bubblewrap_doctor_provider_http": "OK",
+    "identical_bubblewrap_doctor_responses_websocket": "OK",
+    "ephemeral_session_logs_recoverable": false,
+    "precise_exit_cause": "UNVERIFIED_DIAGNOSTIC_TAIL_WAS_NOT_RETAINED"
+  },
+  "next_action": "Do not call Codex again under this demonstration budget; a separately approved experiment is required to capture the corrected diagnostic and retry."
 }
