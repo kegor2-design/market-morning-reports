@@ -1,0 +1,141 @@
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from universal_agent import m2_collaboration as m2
+
+
+class M2CollaborationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.state = Path(self.temp.name) / "state"
+        self.contract = m2.HERE / "m2_kospi_collaboration.contract.json"
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    @staticmethod
+    def review(decision="ACCEPT", **changes):
+        proposal = {
+            "title": "Seal an independent chronological KOSPI validation sample",
+            "hypothesis": "A frozen volatility probability mapping improves Brier score on new data.",
+            "action": "EVALUATE_ON_SEALED_FUTURE_HOLDOUT",
+            "data_requirement": "NEW_SEALED_POST_2025_KOSPI",
+            "primary_metric": "BRIER_VS_FROZEN_TRAINING_PRIOR",
+            "classification_cutoff_role": "DESCRIPTIVE_ONLY",
+            "time_ordered_training": True,
+            "reuse_2019_2025_for_selection_and_validation": False,
+            "pit_status": "REQUIRES_VERIFICATION",
+            "execution_authorized": False,
+            "rejection_rule": "Reject unless the frozen forecast improves Brier score with uncertainty.",
+            "next_task": "SEAL_INDEPENDENT_DATA",
+            "reasons": ["The old holdout has already informed planning.",
+                        "A 0.5 alert cutoff does not evaluate probability calibration."]}
+        proposal.update(changes)
+        text = "The observed fact requires a probability and time-order aware interpretation."
+        return {"decision": decision, "assessment": {
+            "low_event_rate": text, "cutoff_and_zero_alerts": text,
+            "regime_vs_alert": text, "probability_vs_binary_metrics": text,
+            "holdout_reuse": text, "independent_data": text,
+            "time_order_and_pit": text}, "proposal": proposal}
+
+    @staticmethod
+    def caller_for(*reviews):
+        calls = []
+        def caller(_state, number, prompt, _timeout):
+            calls.append((number, prompt))
+            review = reviews[number - 1]
+            return {"status": "VERIFIED", "actual_new_call": True,
+                    "call_kind": "TEST_FAKE",
+                    "review": review, "response_sha256": f"{number:064x}",
+                    "request": {"session_id": f"session-{number}", "exit_code": 0,
+                                "validation_result": "SCHEMA_VERIFIED"}}
+        return calls, caller
+
+    def test_real_and_mock_call_accounting_are_distinct_and_resume_is_idempotent(self):
+        calls, caller = self.caller_for(self.review())
+        first = m2.run(self.contract, self.state, model_caller=caller)
+        self.assertEqual(first["status"], "BLOCKED_DATA")
+        self.assertEqual(first["actual_codex_calls"], 0)
+        self.assertEqual(first["model_calls_reserved"], 1)
+        self.assertTrue(first["calls"][0]["actual_new_call"])
+        before = (self.state / "state.json").read_bytes()
+        second = m2.run(self.contract, self.state, model_caller=caller)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual((self.state / "state.json").read_bytes(), before)
+        self.assertEqual(second["collaboration_status"], "M2_COLLABORATION_VERIFIED")
+
+    def test_revise_creates_one_followup_and_second_review(self):
+        calls, caller = self.caller_for(self.review("REVISE"), self.review("ACCEPT"))
+        state = m2.run(self.contract, self.state, model_caller=caller)
+        self.assertEqual([number for number, _ in calls], [1, 2])
+        self.assertEqual(state["revision_count"], 1)
+        self.assertEqual(state["actual_codex_calls"], 0)
+        self.assertEqual(state["remaining_model_calls"], 0)
+        self.assertEqual(state["collaboration_status"], "M2_REPLAN_VERIFIED")
+        self.assertEqual(state["research_status"], "BLOCKED_DATA")
+        followup = json.loads(Path(state["approved_followup"]).read_text())
+        self.assertFalse(followup["execution_authorized"])
+        self.assertFalse(followup["strategy_validation_claim"])
+
+    def test_repeated_revise_stops_without_infinite_retry(self):
+        calls, caller = self.caller_for(self.review("REVISE"), self.review("REVISE"))
+        state = m2.run(self.contract, self.state, model_caller=caller)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(state["status"], "BLOCKED")
+        self.assertEqual(state["remaining_model_calls"], 0)
+        self.assertEqual(state["next_action"], "HUMAN_REVIEW_REPEATED_REVISION")
+
+    def test_invalid_model_response_is_failed_and_not_executed(self):
+        def caller(*_):
+            return {"status": "INVALID_RESPONSE", "actual_new_call": True,
+                    "reason": "schema rejected"}
+        state = m2.run(self.contract, self.state, model_caller=caller)
+        self.assertEqual(state["status"], "FAILED")
+        self.assertEqual(state["final_outcome"], "FAILED")
+        self.assertNotIn("approved_followup", state)
+
+    def test_unapproved_or_promoting_proposal_is_rejected(self):
+        contract, _ = m2.load_contract(self.contract)
+        review = self.review(execution_authorized=True)
+        with self.assertRaises(Exception):
+            m2.validate_review_policy(contract, review)
+        review = self.review()
+        review["proposal"]["action"] = "RUN_ARBITRARY_MODEL_CODE"
+        with self.assertRaises(Exception):
+            m2.validate_review_policy(contract, review)
+
+    def test_interruption_after_reservation_does_not_duplicate(self):
+        calls = []
+        def uncertain(_state, number, _prompt, _timeout):
+            calls.append(number)
+            return {"status": "UNVERIFIED", "actual_new_call": True,
+                    "reason": "outcome uncertain"}
+        first = m2.run(self.contract, self.state, model_caller=uncertain)
+        self.assertEqual(first["status"], "BLOCKED")
+        second = m2.run(self.contract, self.state, model_caller=uncertain)
+        self.assertEqual(calls, [1])
+        self.assertEqual(second["actual_codex_calls"], 0)
+
+    def test_call_budget_is_reserved_before_side_effect(self):
+        observed = []
+        def caller(state_dir, *_):
+            checkpoint = json.loads((state_dir / "state.json").read_text())
+            observed.append((checkpoint["model_calls_reserved"],
+                             checkpoint["remaining_model_calls"],
+                             checkpoint["calls"][0]["status"]))
+            return {"status": "VERIFIED", "actual_new_call": False,
+                    "review": self.review(), "response_sha256": "a" * 64,
+                    "request": {"session_id": None, "exit_code": 0,
+                                "validation_result": "SCHEMA_VERIFIED"}}
+        state = m2.run(self.contract, self.state, model_caller=caller)
+        self.assertEqual(observed, [(1, 1, "RESERVED")])
+        self.assertEqual(state["actual_codex_calls"], 0)
+        self.assertEqual(state["model_calls_reserved"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

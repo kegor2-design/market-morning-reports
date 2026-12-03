@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "job_id": "kospi_volatility_feedback_m2",
+  "evidence_date": "2026-12-04",
+  "base_git_sha": "ee94a190aa85ab47942babe0768c573de349d615",
+  "global_model_call_budget": 2,
+  "actual_codex_calls": 2,
+  "remaining_global_model_calls": 0,
+  "structured_responses_verified": 0,
+  "coordinator_decisions_from_model_responses": 0,
+  "revision_round_trips": 0,
+  "final_outcome": "FAILED",
+  "completion_criteria": {
+    "M2_COLLABORATION_VERIFIED": false,
+    "M2_REPLAN_VERIFIED": false
+  },
+  "calls": [
+    {
+      "attempt": 1,
+      "purpose": "INITIAL_RESEARCH_REVIEW",
+      "input_sha256": "0b380414cc11f5b7d1950af26ad740d47b736ee986a92a273d4b26ff4eb33fba",
+      "schema_sha256": "431b740162c4674af477aba4e3b34c0dd5d8088cdeb63899edb9322309fe8c65",
+      "session_id": "01a23c86-e4d6-7f22-9f2d-f0f86c3b68dc",
+      "started_at_utc": "2026-12-03T15:30:02.263286+00:00",
+      "ended_at_utc": "2026-12-03T15:30:06.770417+00:00",
+      "exit_code": 1,
+      "execution_status": "FAILED",
+      "response_bytes": 0,
+      "response_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "response_validation": "NOT_PERFORMED_NO_RESPONSE",
+      "request_sha256": "4abb6dadf6763e051567f90f6b582b780735a718e002e949cbc8783adec60df6",
+      "checkpoint_sha256": "9234dcd66dae23bbe727984b2f97379502a87ee8e53658266aa58fcc4cb5a0f4",
+      "report_sha256": "8f701c85bafeb12c8dd36f7e26742bbc35d19b0732882b245d0d3e13be25181c"
+    },
+    {
+      "attempt": 2,
+      "purpose": "BOUNDED_TRANSPORT_RECOVERY_REVIEW",
+      "input_sha256": "0b380414cc11f5b7d1950af26ad740d47b736ee986a92a273d4b26ff4eb33fba",
+      "schema_sha256": "431b740162c4674af477aba4e3b34c0dd5d8088cdeb63899edb9322309fe8c65",
+      "session_id": "01a23c87-e98e-7e92-b574-4cb63c386387",
+      "started_at_utc": "2026-12-03T15:31:09.168883+00:00",
+      "ended_at_utc": "2026-12-03T15:31:13.838731+00:00",
+      "exit_code": 1,
+      "execution_status": "FAILED",
+      "response_bytes": 0,
+      "response_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "response_validation": "NOT_PERFORMED_NO_RESPONSE",
+      "request_sha256": "c782cbb8075294e4a0117108fcc70515320b958dd6aaf722742b6a5fb766f1c1",
+      "checkpoint_sha256": "948def0c2101125387d7a9bdaa85e2daf05aa73bac7c9660ed2376699929af65",
+      "report_sha256": "a8fb983298369e6bebda4e182c4cd366ce87762773b9e4283fdf7a06f8763b27"
+    }
+  ],
+  "private_checkpoint_roots": [
+    ".universal_private/m2-kospi-collaboration-20261204",
+    ".universal_private/m2-kospi-collaboration-recovery-20261204"
+  ],
+  "research_status": "NOT_STARTED_NO_VERIFIED_CODEX_PROPOSAL",
+  "pit_status": "PIT_UNVERIFIED",
+  "strategy_validation_claim": false,
+  "user_additional_prompts": 0,
+  "platform_permission_approvals": 2,
+  "next_action": "Do not call Codex again under this demonstration budget; diagnose the CLI exit outside the M2 call budget before a separately approved experiment."
+}

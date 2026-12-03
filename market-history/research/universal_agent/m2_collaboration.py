@@ -1,0 +1,376 @@
+"""Bounded M2 feedback loop between the M1 Coordinator and real Codex.
+
+Codex can propose only a schema-bounded research task.  This module owns call
+reservation, policy validation, deterministic task selection, and checkpoints.
+It never activates data, tools, generated code, or production access.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import time
+from pathlib import Path
+
+from jsonschema import ValidationError, validate
+
+from .engine import canonical, locked_state, now, write_state
+from .isolated_codex import _try_reserve_request, call_structured
+from .self_repair import redact
+
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[2]
+SCHEMA = HERE / "m2_review.schema.json"
+TERMINAL = {"BLOCKED_DATA", "BLOCKED", "FAILED", "COMPLETED"}
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def load_contract(path: Path) -> tuple[dict, str]:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("M2 contract must be a regular file")
+    raw = path.read_bytes()
+    value = json.loads(raw)
+    required = {"schema_version", "job_id", "objective", "prior_contract",
+                "prior_result", "approved_actions", "available_independent_data",
+                "budgets", "permissions", "required_limitations"}
+    if set(value) != required or value["schema_version"] != 1:
+        raise ValueError("Unsupported M2 contract")
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{2,63}", value["job_id"]):
+        raise ValueError("Invalid M2 job ID")
+    prior = (path.parent / value["prior_contract"]).resolve(strict=True)
+    if not prior.is_relative_to(HERE) or prior.is_symlink():
+        raise ValueError("Prior contract escapes reviewed research scope")
+    if value["budgets"] != {"max_model_calls": 2, "max_revisions": 1,
+                              "max_seconds_per_call": 90}:
+        raise ValueError("M2 demonstration budget changed")
+    if value["permissions"] != {"network": False, "production_access": False,
+                                  "execute_model_code": False,
+                                  "activate_new_data": False}:
+        raise ValueError("M2 permissions exceed the approved review scope")
+    expected_actions = {"ACQUIRE_INDEPENDENT_PIT_DATA",
+                        "EVALUATE_ON_SEALED_FUTURE_HOLDOUT",
+                        "AUDIT_EXISTING_PIPELINE_ONLY"}
+    if set(value["approved_actions"]) != expected_actions:
+        raise ValueError("M2 approved action set changed")
+    if value["available_independent_data"]:
+        raise ValueError("Independent data must be separately reviewed before activation")
+    prior_result = value["prior_result"]
+    fixed = {"outcome": "COMPLETED_EXPLORATORY_NON_PIT", "conclusion": "INCONCLUSIVE",
+             "observations": 1714, "decline_events": 184,
+             "high_volatility_regimes": 698, "predicted_alerts_at_0_5": 0,
+             "pit_verified": False, "model_calls": 0}
+    if any(prior_result.get(key) != expected for key, expected in fixed.items()):
+        raise ValueError("M1.1 result binding changed")
+    if prior_result.get("validation_period") != ["2019-01-01", "2025-12-31"]:
+        raise ValueError("M1.1 holdout binding changed")
+    return value, hashlib.sha256(raw).hexdigest()
+
+
+def _prompt(contract: dict, call_number: int, feedback: str = "") -> str:
+    revision = ("\nCoordinator revision feedback: " + feedback if feedback else "")
+    return (
+        "You are reviewing a completed non-PIT exploratory KOSPI study. Do not use tools, "
+        "write code, activate data, or claim investment/PIT validation. Explain all seven "
+        "requested issues and propose exactly one schema-bounded follow-up. The 2019-2025 "
+        "holdout was already inspected and cannot be both selection and independent validation. "
+        "A high-volatility regime is not the same as a probability exceeding 0.5. Return only "
+        f"the requested JSON. Review round: {call_number}. Contract: "
+        + json.dumps(contract, sort_keys=True) + revision)
+
+
+def _session_id(completed: subprocess.CompletedProcess) -> str | None:
+    for line in (completed.stdout or "").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        candidate = event.get("thread_id") or event.get("session_id")
+        if candidate:
+            return str(candidate)
+        if isinstance(event.get("thread"), dict) and event["thread"].get("id"):
+            return str(event["thread"]["id"])
+    match = re.search(r"(?:session|thread)[ _-]?id\s*[:=]\s*([\w-]+)",
+                      (completed.stderr or ""), re.I)
+    return match.group(1) if match else None
+
+
+def call_codex_review(state_dir: Path, call_number: int, prompt: str,
+                      timeout: int) -> dict:
+    """Execute or recover one reserved real call; never replay uncertainty."""
+    call_dir = state_dir / "codex" / f"call_{call_number}"
+    call_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    request_path = call_dir / "request.json"
+    response_path = call_dir / "response.json"
+    prompt_sha = hashlib.sha256(prompt.encode()).hexdigest()
+    schema_sha = sha256(SCHEMA)
+    if request_path.exists():
+        request = json.loads(request_path.read_text())
+        if (request.get("input_sha256") != prompt_sha or
+                request.get("schema_sha256") != schema_sha):
+            raise RuntimeError("Prior M2 Codex request binding changed")
+        if request.get("status") != "VERIFIED" or not response_path.is_file():
+            return {"status": "UNVERIFIED", "actual_new_call": False,
+                    "reason": "Prior call outcome is uncertain; duplicate suppressed"}
+        value = json.loads(response_path.read_text())
+        validate(value, json.loads(SCHEMA.read_text()))
+        if request.get("response_sha256") != sha256(response_path):
+            raise RuntimeError("Prior M2 Codex response hash changed")
+        return {"status": "VERIFIED", "actual_new_call": False, "review": value,
+                "request": request, "response_sha256": request["response_sha256"]}
+    request = {"job_id": state_dir.name, "purpose": "M2_KOSPI_RESEARCH_REVIEW",
+               "call_number": call_number, "status": "RUNNING",
+               "input_sha256": prompt_sha, "schema_sha256": schema_sha,
+               "started_at_utc": now()}
+    if not _try_reserve_request(request_path, request):
+        return {"status": "UNVERIFIED", "actual_new_call": False,
+                "reason": "Call reservation raced"}
+    try:
+        completed = call_structured(prompt, SCHEMA, response_path.name, call_dir,
+                                    timeout=timeout)
+    except Exception as exc:
+        request.update(status="UNVERIFIED", ended_at_utc=now(),
+                       error_type=type(exc).__name__)
+        write_state(request_path, request)
+        return {"status": "UNVERIFIED", "actual_new_call": True,
+                "call_kind": "REAL_CODEX_CLI",
+                "reason": "Codex launch or completion was not verified"}
+    request.update(ended_at_utc=now(), exit_code=completed.returncode,
+                   execution_status="RETURNED" if completed.returncode == 0 else "FAILED",
+                   session_id=_session_id(completed),
+                   diagnostic=redact(((completed.stderr or "") + "\n" +
+                                      (completed.stdout or ""))[-2000:]))
+    if completed.returncode != 0 or not response_path.is_file():
+        request["status"] = "FAILED"
+        write_state(request_path, request)
+        return {"status": "FAILED", "actual_new_call": True,
+                "call_kind": "REAL_CODEX_CLI",
+                "reason": "Codex returned no successful structured response",
+                "exit_code": completed.returncode, "request": request}
+    try:
+        value = json.loads(response_path.read_text())
+        validate(value, json.loads(SCHEMA.read_text()))
+    except (OSError, ValueError, ValidationError) as exc:
+        request.update(status="INVALID_RESPONSE", validation_result="REJECTED",
+                       error_type=type(exc).__name__)
+        write_state(request_path, request)
+        return {"status": "INVALID_RESPONSE", "actual_new_call": True,
+                "call_kind": "REAL_CODEX_CLI",
+                "reason": "Structured response failed deterministic validation",
+                "request": request}
+    response_sha = sha256(response_path)
+    request.update(status="VERIFIED", response_sha256=response_sha,
+                   validation_result="SCHEMA_VERIFIED")
+    write_state(request_path, request)
+    return {"status": "VERIFIED", "actual_new_call": True,
+            "call_kind": "REAL_CODEX_CLI", "review": value,
+            "request": request, "response_sha256": response_sha}
+
+
+def validate_review_policy(contract: dict, review: dict) -> tuple[str, list[str]]:
+    """Return Coordinator decision and deterministic findings."""
+    validate(review, json.loads(SCHEMA.read_text()))
+    proposal = review["proposal"]
+    findings = []
+    if proposal["action"] not in contract["approved_actions"]:
+        findings.append("UNAPPROVED_ACTION")
+    if proposal["execution_authorized"]:
+        findings.append("MODEL_CANNOT_AUTHORIZE_EXECUTION")
+    if proposal["reuse_2019_2025_for_selection_and_validation"]:
+        findings.append("HOLDOUT_REUSE_FORBIDDEN")
+    if not proposal["time_ordered_training"]:
+        findings.append("TIME_ORDER_REQUIRED")
+    if proposal["pit_status"] != "REQUIRES_VERIFICATION":
+        findings.append("PIT_PROMOTION_FORBIDDEN")
+    if findings:
+        return "BLOCK", findings
+    return review["decision"], ["SCHEMA_VALID", "PERMISSIONS_VALID",
+                                 "BUDGET_VALID", "HYPOTHESIS_SCOPE_VALID"]
+
+
+def _followup(contract: dict, review: dict) -> dict:
+    proposal = review["proposal"]
+    return {"schema_version": 1, "parent_job_id": contract["job_id"],
+            "task_id": "m2_independent_validation_followup",
+            "title": proposal["title"], "hypothesis": proposal["hypothesis"],
+            "action": proposal["action"], "data_requirement": proposal["data_requirement"],
+            "primary_metric": proposal["primary_metric"],
+            "classification_cutoff_role": proposal["classification_cutoff_role"],
+            "training_order": "CHRONOLOGICAL_ONLY",
+            "selection_period": "2019-2025_PREVIOUSLY_INSPECTED_NOT_INDEPENDENT",
+            "independent_validation": "REQUIRES_NEW_SEALED_DATA",
+            "pit_status": "PIT_UNVERIFIED_UNTIL_SEPARATE_EVIDENCE_REVIEW",
+            "execution_authorized": False, "strategy_validation_claim": False,
+            "rejection_rule": proposal["rejection_rule"]}
+
+
+def _new_state(contract: dict, digest: str) -> dict:
+    return {"schema_version": 1, "job_id": contract["job_id"],
+            "contract_sha256": digest, "status": "CREATED", "events": [],
+            "calls": [], "model_calls_reserved": 0, "actual_codex_calls": 0,
+            "remaining_model_calls": contract["budgets"]["max_model_calls"],
+            "revision_count": 0, "user_interventions": 0,
+            "started_at_utc": now(), "coordinator_sha256": sha256(Path(__file__)),
+            "git_head": subprocess.check_output(
+                ["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"], text=True).strip(),
+            "next_action": "RESERVE_CODEX_REVIEW"}
+
+
+def _event(state: dict, target: str, detail: str) -> None:
+    state["events"].append({"at_utc": now(), "from": state["status"],
+                            "to": target, "detail": detail})
+    state["status"] = target
+
+
+def run(contract_path: Path, state_dir: Path, *, max_steps: int = 20,
+        model_caller=None) -> dict:
+    contract, digest = load_contract(contract_path)
+    if not 1 <= max_steps <= 20:
+        raise ValueError("M2 step budget outside bounds")
+    state_dir = state_dir.resolve()
+    caller = model_caller or call_codex_review
+    with locked_state(state_dir) as state_path:
+        if state_path.exists():
+            state = json.loads(state_path.read_text())
+            if state["contract_sha256"] != digest or state["job_id"] != contract["job_id"]:
+                raise ValueError("M2 contract changed after job creation")
+            if state["coordinator_sha256"] != sha256(Path(__file__)):
+                raise ValueError("M2 Coordinator changed after checkpoint creation")
+        else:
+            state = _new_state(contract, digest)
+            write_state(state_path, state)
+        steps = 0
+        while state["status"] not in TERMINAL and steps < max_steps:
+            if state["status"] == "CREATED":
+                _event(state, "REVIEW_PENDING", "Prior result bound; initial review ready")
+                state["next_action"] = "RESERVE_CODEX_REVIEW"
+            elif state["status"] in {"REVIEW_PENDING", "REVISION_PENDING"}:
+                if state["remaining_model_calls"] <= 0:
+                    _event(state, "BLOCKED", "Model-call budget exhausted")
+                    state.update(final_outcome="BLOCKED_ACTION_REQUIRED",
+                                 collaboration_status="UNVERIFIED",
+                                 next_action="MODEL_BUDGET_REVIEW")
+                    write_state(state_path, state)
+                    break
+                call_number = state["model_calls_reserved"] + 1
+                feedback = state.get("revision_task", {}).get("feedback", "")
+                prompt = _prompt(contract, call_number, feedback)
+                call_record = {"call_number": call_number,
+                    "purpose": "INITIAL_RESEARCH_REVIEW" if call_number == 1 else "REVISION_REVIEW",
+                    "input_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+                    "status": "RESERVED", "reserved_at_utc": now()}
+                state["calls"].append(call_record)
+                state["model_calls_reserved"] += 1
+                state["remaining_model_calls"] -= 1
+                state["next_action"] = f"WAIT_FOR_CODEX_CALL_{call_number}"
+                write_state(state_path, state)
+                result = caller(state_dir, call_number, prompt,
+                                contract["budgets"]["max_seconds_per_call"])
+                is_real = result.get("call_kind") == "REAL_CODEX_CLI"
+                call_record.update(status=result["status"], ended_at_utc=now(),
+                                   call_kind=result.get("call_kind", "TEST_OR_INJECTED"),
+                                   actual_new_call=bool(result.get("actual_new_call")),
+                                   response_sha256=result.get("response_sha256"),
+                                   session_id=(result.get("request") or {}).get("session_id"),
+                                   exit_code=(result.get("request") or {}).get("exit_code"),
+                                   validation_result=(result.get("request") or {}).get(
+                                       "validation_result"))
+                state["actual_codex_calls"] += int(
+                    bool(result.get("actual_new_call")) and is_real)
+                if result["status"] != "VERIFIED":
+                    _event(state, "FAILED" if result["status"] in {
+                        "FAILED", "INVALID_RESPONSE"} else "BLOCKED",
+                           result.get("reason", "Codex response unverified"))
+                    state.update(final_outcome=("FAILED" if state["status"] == "FAILED"
+                                               else "BLOCKED_ACTION_REQUIRED"),
+                                 collaboration_status="UNVERIFIED",
+                                 next_action="REVIEW_UNCERTAIN_OR_INVALID_CALL")
+                    write_state(state_path, state)
+                    break
+                review = result["review"]
+                decision, findings = validate_review_policy(contract, review)
+                call_record["coordinator_decision"] = decision
+                call_record["policy_findings"] = findings
+                state["latest_review"] = review
+                if decision == "REVISE":
+                    if state["revision_count"] >= contract["budgets"]["max_revisions"]:
+                        _event(state, "BLOCKED", "Repeated revision stopped by retry bound")
+                        state.update(final_outcome="BLOCKED_ACTION_REQUIRED",
+                                     collaboration_status="M2_COLLABORATION_VERIFIED",
+                                     next_action="HUMAN_REVIEW_REPEATED_REVISION")
+                    else:
+                        state["revision_count"] += 1
+                        state["revision_task"] = {"task_id": "m2_revision_1",
+                            "feedback": "Return an ACCEPT, BLOCK, or UNVERIFIED decision with a "
+                                        "policy-compliant follow-up; do not request holdout reuse."}
+                        _event(state, "REVISION_PENDING",
+                               "Verified REVISE created one bounded automatic follow-up")
+                        state["next_action"] = "RESERVE_REVISION_REVIEW"
+                elif decision == "ACCEPT":
+                    followup = _followup(contract, review)
+                    followup_path = state_dir / "approved_followup_contract.json"
+                    write_state(followup_path, followup)
+                    state["approved_followup"] = str(followup_path)
+                    state["approved_followup_sha256"] = sha256(followup_path)
+                    _event(state, "BLOCKED_DATA",
+                           "Follow-up accepted; required independent data is unavailable")
+                    state.update(final_outcome="BLOCKED_ACTION_REQUIRED",
+                        collaboration_status=("M2_REPLAN_VERIFIED" if state["revision_count"]
+                                              else "M2_COLLABORATION_VERIFIED"),
+                        research_status="BLOCKED_DATA",
+                        next_action="PROVIDE_REVIEWED_INDEPENDENT_DATA")
+                elif decision == "BLOCK":
+                    _event(state, "BLOCKED", "Codex proposal blocked by deterministic policy")
+                    state.update(final_outcome="BLOCKED_ACTION_REQUIRED",
+                                 collaboration_status="M2_COLLABORATION_VERIFIED",
+                                 next_action="REVIEW_BLOCKED_PROPOSAL")
+                else:
+                    _event(state, "BLOCKED", "Codex marked evidence unverified")
+                    state.update(final_outcome="BLOCKED_ACTION_REQUIRED",
+                                 collaboration_status="M2_COLLABORATION_VERIFIED",
+                                 next_action="RESOLVE_UNVERIFIED_EVIDENCE")
+            write_state(state_path, state)
+            steps += 1
+        if state["status"] in TERMINAL and "report" not in state:
+            report = {key: state.get(key) for key in ("schema_version", "job_id", "status",
+                "final_outcome", "collaboration_status", "research_status", "contract_sha256",
+                "git_head", "coordinator_sha256", "calls", "model_calls_reserved",
+                "actual_codex_calls", "remaining_model_calls", "revision_count",
+                "latest_review", "approved_followup", "approved_followup_sha256",
+                "next_action", "user_interventions")}
+            report["pit_status"] = "PIT_UNVERIFIED"
+            report["strategy_validation_claim"] = False
+            report["generated_at_utc"] = now()
+            report_path = state_dir / "final_report.json"
+            write_state(report_path, report)
+            state["report"] = str(report_path)
+            state["report_sha256"] = sha256(report_path)
+            write_state(state_path, state)
+        return state
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="M2 autonomous Codex feedback loop")
+    parser.add_argument("command", choices=("start", "resume", "status"))
+    parser.add_argument("--contract", required=True, type=Path)
+    parser.add_argument("--state-dir", required=True, type=Path)
+    parser.add_argument("--max-steps", type=int, default=20)
+    args = parser.parse_args()
+    if args.command == "status":
+        path = args.state_dir.resolve() / "state.json"
+        state = json.loads(path.read_text()) if path.is_file() else {"status": "NOT_STARTED"}
+    else:
+        state = run(args.contract, args.state_dir, max_steps=args.max_steps)
+    print(json.dumps({key: state.get(key) for key in ("job_id", "status", "final_outcome",
+        "collaboration_status", "actual_codex_calls", "remaining_model_calls",
+        "revision_count", "next_action", "report", "report_sha256")},
+        ensure_ascii=False, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

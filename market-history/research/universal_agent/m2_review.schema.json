@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["decision", "assessment", "proposal"],
+  "properties": {
+    "decision": {"enum": ["ACCEPT", "REVISE", "BLOCK", "UNVERIFIED"]},
+    "assessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["low_event_rate", "cutoff_and_zero_alerts",
+        "regime_vs_alert", "probability_vs_binary_metrics", "holdout_reuse",
+        "independent_data", "time_order_and_pit"],
+      "properties": {
+        "low_event_rate": {"type": "string", "minLength": 20, "maxLength": 800},
+        "cutoff_and_zero_alerts": {"type": "string", "minLength": 20, "maxLength": 800},
+        "regime_vs_alert": {"type": "string", "minLength": 20, "maxLength": 800},
+        "probability_vs_binary_metrics": {"type": "string", "minLength": 20, "maxLength": 800},
+        "holdout_reuse": {"type": "string", "minLength": 20, "maxLength": 800},
+        "independent_data": {"type": "string", "minLength": 20, "maxLength": 800},
+        "time_order_and_pit": {"type": "string", "minLength": 20, "maxLength": 800}
+      }
+    },
+    "proposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "hypothesis", "action", "data_requirement",
+        "primary_metric", "classification_cutoff_role", "time_ordered_training",
+        "reuse_2019_2025_for_selection_and_validation", "pit_status",
+        "execution_authorized", "rejection_rule", "next_task", "reasons"],
+      "properties": {
+        "title": {"type": "string", "minLength": 10, "maxLength": 200},
+        "hypothesis": {"type": "string", "minLength": 20, "maxLength": 600},
+        "action": {"enum": ["ACQUIRE_INDEPENDENT_PIT_DATA",
+          "EVALUATE_ON_SEALED_FUTURE_HOLDOUT", "AUDIT_EXISTING_PIPELINE_ONLY"]},
+        "data_requirement": {"enum": ["NEW_SEALED_POST_2025_KOSPI",
+          "OBSERVATION_LEVEL_PIT_VINTAGES", "EXISTING_ARTIFACTS_ONLY"]},
+        "primary_metric": {"const": "BRIER_VS_FROZEN_TRAINING_PRIOR"},
+        "classification_cutoff_role": {"enum": ["DESCRIPTIVE_ONLY",
+          "PREDECLARED_SECONDARY_METRIC"]},
+        "time_ordered_training": {"const": true},
+        "reuse_2019_2025_for_selection_and_validation": {"const": false},
+        "pit_status": {"const": "REQUIRES_VERIFICATION"},
+        "execution_authorized": {"const": false},
+        "rejection_rule": {"type": "string", "minLength": 20, "maxLength": 500},
+        "next_task": {"enum": ["SEAL_INDEPENDENT_DATA", "PIT_EVIDENCE_REVIEW",
+          "DETERMINISTIC_PIPELINE_AUDIT"]},
+        "reasons": {"type": "array", "minItems": 2, "maxItems": 8,
+          "items": {"type": "string", "minLength": 10, "maxLength": 500}}
+      }
+    }
+  }
+}
