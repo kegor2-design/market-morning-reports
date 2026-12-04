@@ -153,6 +153,7 @@ def structured_command(codex: Path, auth: Path, config: Path, rules: Path,
             '--ro-bind', '/etc/hosts', '/etc/hosts',
             '--ro-bind', '/etc/nsswitch.conf', '/etc/nsswitch.conf',
             '--bind', str(work_dir), '/work',
+            '--ro-bind', str(work_dir / 'schema.json'), '/work/schema.json',
             '--setenv', 'HOME', '/auth', '--setenv', 'CODEX_HOME', '/auth',
             '--setenv', 'PATH', '/usr/bin:/bin', '--chdir', '/work', '--',
             '/codex', '--ask-for-approval', 'never', 'exec', '--sandbox', 'read-only',
@@ -182,6 +183,38 @@ def _write_execution_manifest(work_dir: Path, command: list[str], codex: Path,
     })
 
 
+def _verify_execution_preflight(work_dir: Path, command: list[str], codex: Path,
+                                schema_sha256: str, prompt: str,
+                                output_name: str, timeout: int) -> None:
+    """Fail closed if any reviewed execution binding changed before launch."""
+    schema = work_dir / 'schema.json'
+    manifest_path = work_dir / 'execution_manifest.json'
+    if (schema.is_symlink() or not schema.is_file() or manifest_path.is_symlink()
+            or not manifest_path.is_file()):
+        raise RuntimeError('Unsafe Codex preflight artifact')
+    encoded_command = json.dumps(command, ensure_ascii=False,
+                                 separators=(',', ':')).encode()
+    expected = {
+        'schema_version': 1,
+        'codex_binary_sha256': hashlib.sha256(codex.read_bytes()).hexdigest(),
+        'executed_schema_sha256': hashlib.sha256(schema.read_bytes()).hexdigest(),
+        'input_sha256': hashlib.sha256(prompt.encode()).hexdigest(),
+        'command_sha256': hashlib.sha256(encoded_command).hexdigest(),
+        'output_name': output_name,
+        'timeout_seconds': timeout,
+        'cwd_inside_sandbox': '/work',
+        'stdin_mode': 'EMPTY',
+        'stdout_stderr_mode': 'CAPTURED_TEXT',
+        'prompt_transport': 'ARGV',
+        'sandbox': 'BWRAP_CODEX_READ_ONLY',
+    }
+    manifest = json.loads(manifest_path.read_text())
+    if expected['executed_schema_sha256'] != schema_sha256:
+        raise RuntimeError('Codex schema changed immediately before execution')
+    if any(manifest.get(key) != value for key, value in expected.items()):
+        raise RuntimeError('Codex execution manifest changed before execution')
+
+
 def call_structured(prompt: str, schema: Path, output_name: str,
                     work_dir: Path, *, timeout: int = 90) -> subprocess.CompletedProcess:
     """Call Codex with only the research work dir and its own auth/config visible."""
@@ -196,6 +229,8 @@ def call_structured(prompt: str, schema: Path, output_name: str,
                                  output_name, prompt)
     _write_execution_manifest(work_dir, command, codex, schema_sha256, prompt,
                               output_name, timeout)
+    _verify_execution_preflight(work_dir, command, codex, schema_sha256, prompt,
+                                output_name, timeout)
     return subprocess.run(command, capture_output=True, text=True, input='',
                           timeout=timeout, env={'PATH': '/usr/bin:/bin'}, check=False)
 

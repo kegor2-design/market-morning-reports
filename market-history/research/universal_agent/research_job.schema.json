@@ -79,6 +79,8 @@
     "max_seconds": {"type": "integer", "minimum": 10, "maximum": 600},
     "max_restarts": {"type": "integer", "minimum": 0, "maximum": 2},
     "max_model_calls": {"type": "integer", "minimum": 0, "maximum": 10},
+    "fixture_wait_after_output": {"type": "boolean"},
+    "fixture_wait_before_output": {"type": "boolean"},
     "fixture_delay_after_output_seconds": {"type": "number", "minimum": 0, "maximum": 3},
     "fixture_delay_before_output_seconds": {"type": "number", "minimum": 0, "maximum": 3}
   },

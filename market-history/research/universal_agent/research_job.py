@@ -175,6 +175,32 @@ def _artifact(state_dir: Path) -> Path:
     return state_dir / 'action_result.json'
 
 
+def _fixture_gate(manifest: dict, state_dir: Path, phase: str) -> None:
+    """Synchronize process tests on durable events instead of scheduling delays."""
+    if manifest['mode'] != 'synthetic_research' or not manifest.get(
+            f'fixture_wait_{phase}_output', False):
+        return
+    ready = state_dir / f'fixture_{phase}_output.ready'
+    release = state_dir / f'fixture_{phase}_output.release'
+    if ready.is_symlink() or release.is_symlink():
+        raise ValueError('Unsafe fixture synchronization path')
+    if not ready.exists():
+        descriptor = os.open(ready, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                             getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        os.close(descriptor)
+        directory = os.open(state_dir, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    elif not ready.is_file():
+        raise ValueError('Invalid fixture readiness checkpoint')
+    while not release.exists():
+        time.sleep(.01)
+    if release.is_symlink() or not release.is_file():
+        raise ValueError('Invalid fixture release checkpoint')
+
+
 def _worker(manifest_path: Path, state_dir: Path, task_key: str) -> int:
     manifest, digest = manifest_load(manifest_path)
     state_dir = private(state_dir)
@@ -184,6 +210,7 @@ def _worker(manifest_path: Path, state_dir: Path, task_key: str) -> int:
     artifact = _artifact(state_dir)
     if artifact.exists():
         raise ValueError('Worker cannot overwrite an existing action artifact')
+    _fixture_gate(manifest, state_dir, 'before')
     before_delay = manifest.get('fixture_delay_before_output_seconds', 0)
     if before_delay and manifest['mode'] in {'synthetic_research', 'rate_analysis'}:
         time.sleep(before_delay)
@@ -242,6 +269,7 @@ def _worker(manifest_path: Path, state_dir: Path, task_key: str) -> int:
         raise ValueError('Unregistered action')
     write_state(artifact, {'task_key': task_key, 'action': plan['action'],
                            'input_sha256': plan['input_sha256'], 'result': result})
+    _fixture_gate(manifest, state_dir, 'after')
     delay = manifest.get('fixture_delay_after_output_seconds', 0)
     if delay and manifest['mode'] in {'synthetic_research', 'data_recovery', 'rate_analysis'}:
         time.sleep(delay)

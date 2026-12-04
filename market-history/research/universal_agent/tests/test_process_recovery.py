@@ -33,20 +33,29 @@ class ProcessRecoveryTests(unittest.TestCase):
             'mode': 'synthetic_research',
             'hypothesis': {'direction': 'mean_above', 'threshold': 0},
             'synthetic_values': [-1, 2, 4], 'max_seconds': 20,
-            'max_restarts': 1, 'max_model_calls': 0,
-            'fixture_delay_before_output_seconds': 3}))
+            'max_restarts': 1, 'max_model_calls': 0}))
+
+    def gate(self, phase):
+        data = json.loads(self.manifest.read_text())
+        data[f'fixture_wait_{phase}_output'] = True
+        self.manifest.write_text(json.dumps(data))
+
+    def release(self, phase):
+        (self.job / f'fixture_{phase}_output.release').touch()
 
     def start(self):
         return subprocess.Popen([sys.executable, '-m', 'universal_agent.research_job',
             'supervise', '--manifest', str(self.manifest), '--state-dir', str(self.job)],
+            cwd=Path(__file__).resolve().parents[2],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             start_new_session=True)
 
-    def active(self):
-        end = time.monotonic() + 5
+    def active(self, supervisor=None, phase='before'):
+        end = time.monotonic() + 19
         while time.monotonic() < end:
             path = self.job / 'job.json'
-            if path.exists():
+            ready = self.job / f'fixture_{phase}_output.ready'
+            if path.exists() and ready.is_file():
                 try:
                     state = json.loads(path.read_text())
                     pid = state.get('worker_pid')
@@ -55,14 +64,19 @@ class ProcessRecoveryTests(unittest.TestCase):
                         return state
                 except (ValueError, OSError):
                     pass
-            time.sleep(.02)
-        self.fail('Research-only worker did not start')
+            if supervisor is not None and supervisor.poll() is not None:
+                self.fail(f'Research supervisor exited before {phase} readiness: '
+                          f'{supervisor.returncode}')
+            time.sleep(.01)
+        self.fail(f'Research-only worker did not reach {phase} readiness')
 
     def test_worker_sigkill_recovers_without_duplicate_completion(self):
+        self.gate('before')
         supervisor = self.start()
         try:
-            state = self.active()
+            state = self.active(supervisor)
             os.kill(state['worker_pid'], signal.SIGKILL)
+            self.release('before')
             supervisor.communicate(timeout=15)
             final = json.loads((self.job / 'job.json').read_text())
             self.assertEqual(final['status'], 'VERIFIED_RESEARCH_CONCLUSION')
@@ -83,6 +97,7 @@ class ProcessRecoveryTests(unittest.TestCase):
         time_audit.job('T1', start, deadline, result, 0)
 
     def test_outer_goal_deadline_stops_owned_child_and_persists_failure(self):
+        self.gate('before')
         audit_start = time_audit.clock()
         deadline = audit_start[0] + timedelta(seconds=1)
         result = supervise(self.manifest, self.job, outer_deadline_utc=deadline)
@@ -96,6 +111,7 @@ class ProcessRecoveryTests(unittest.TestCase):
         time_audit.job('T2', audit_start, deadline, result, 0)
 
     def test_stopped_owned_worker_is_killed_after_shutdown_grace(self):
+        self.gate('before')
         audit_start = time_audit.clock()
         deadline = audit_start[0] + timedelta(seconds=1)
         supervisor = multiprocessing.get_context('fork').Process(
@@ -105,7 +121,7 @@ class ProcessRecoveryTests(unittest.TestCase):
         supervisor.start()
         worker_pid = None
         try:
-            state = self.active()
+            state = self.active(phase='before')
             worker_pid = state['worker_pid']
             os.kill(worker_pid, signal.SIGSTOP)
             supervisor.join(timeout=7)
@@ -126,6 +142,7 @@ class ProcessRecoveryTests(unittest.TestCase):
                 os.kill(worker_pid, signal.SIGKILL)
 
     def test_supervisor_sigkill_restart_preserves_outer_deadline(self):
+        self.gate('before')
         audit_start = time_audit.clock()
         deadline = audit_start[0] + timedelta(seconds=2)
         context = multiprocessing.get_context('fork')
@@ -136,7 +153,7 @@ class ProcessRecoveryTests(unittest.TestCase):
         worker_pid = None
         resumed = None
         try:
-            worker_pid = self.active()['worker_pid']
+            worker_pid = self.active(phase='before')['worker_pid']
             os.kill(first.pid, signal.SIGKILL)
             first.join(timeout=3)
             self.assertEqual(first.exitcode, -signal.SIGKILL)
@@ -165,15 +182,11 @@ class ProcessRecoveryTests(unittest.TestCase):
 
     def test_worker_killed_after_result_before_final_state(self):
         data = json.loads(self.manifest.read_text())
-        data.pop('fixture_delay_before_output_seconds')
-        data['fixture_delay_after_output_seconds'] = 3
+        data['fixture_wait_after_output'] = True
         self.manifest.write_text(json.dumps(data))
         supervisor = self.start()
         try:
-            state = self.active()
-            end = time.monotonic() + 5
-            while not (self.job / 'action_result.json').exists() and time.monotonic() < end:
-                time.sleep(.02)
+            state = self.active(supervisor, phase='after')
             self.assertTrue((self.job / 'action_result.json').exists())
             self.assertIsNotNone(_worker_identity(state['worker_pid'], self.job.resolve()))
             os.kill(state['worker_pid'], signal.SIGKILL)
@@ -190,9 +203,10 @@ class ProcessRecoveryTests(unittest.TestCase):
             supervisor.communicate()
 
     def test_supervisor_sigkill_attaches_surviving_worker(self):
+        self.gate('before')
         supervisor = self.start()
         try:
-            state = self.active()
+            state = self.active(supervisor)
             cmd = (Path('/proc') / str(supervisor.pid) / 'cmdline').read_bytes()
             self.assertIn(b'universal_agent.research_job', cmd)
             self.assertIn(os.fsencode(str(self.manifest)), cmd)
@@ -200,6 +214,18 @@ class ProcessRecoveryTests(unittest.TestCase):
             supervisor.wait(timeout=5)
             resumed = self.start()
             try:
+                end = time.monotonic() + 19
+                while time.monotonic() < end:
+                    checkpoint = json.loads((self.job / 'job.json').read_text())
+                    if any(event['event'] == 'SURVIVING_WORKER_ATTACHED'
+                           for event in checkpoint['events']):
+                        break
+                    if resumed.poll() is not None:
+                        self.fail('Resumed supervisor exited before worker attachment')
+                    time.sleep(.01)
+                else:
+                    self.fail('Resumed supervisor did not attach surviving worker')
+                self.release('before')
                 resumed.communicate(timeout=15)
             finally:
                 if resumed.poll() is None:

@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "audit_date": "2026-12-05",
+  "base_git_sha": "1de162b237c847032865d56f032c4bb4c50bfe8f",
+  "verdict": "READY_FOR_ONE_APPROVED_CALL",
+  "new_actual_codex_calls": 0,
+  "historical_budget": {
+    "maximum": 2,
+    "reserved": 2,
+    "remaining": 0,
+    "preserved": true
+  },
+  "execution_preflight": {
+    "status": "PASS_NO_SUBPROCESS",
+    "schema_byte_equal": true,
+    "reviewed_schema_sha256": "431b740162c4674af477aba4e3b34c0dd5d8088cdeb63899edb9322309fe8c65",
+    "staged_schema_sha256": "431b740162c4674af477aba4e3b34c0dd5d8088cdeb63899edb9322309fe8c65",
+    "codex_cli_version": "0.173.0",
+    "codex_binary_sha256": "fd23df981d9e8453e0ce40dd40017ea0d171bc46d78e47dde3ce793ee31d9d63",
+    "input_sha256": "0b380414cc11f5b7d1950af26ad740d47b736ee986a92a273d4b26ff4eb33fba",
+    "dry_command_sha256": "bb96abc9c46e3e5d3c3e0470ae4edc16cadaa335960cdc6b92a0647066622283",
+    "immediate_rehash": true,
+    "schema_read_only_mount": true,
+    "mutation_fails_closed": true
+  },
+  "approved_test_data": {
+    "mode": "READ_ONLY_GIT_IGNORED_COPY",
+    "kospi_sha256": "b243b958aae4ac360527f8d85e38c2696b8be4379bd77a0833ef977ec2595ae3",
+    "kosdaq_sha256": "a3cccdd46ef9b6eb3cb6edf69f753f3b4e888f2b887b7b26f4c2e31126ade9fd",
+    "manifest_match": true,
+    "permissions": "0444",
+    "generated": false,
+    "external_fetch": false
+  },
+  "tests": {
+    "base_ids": 244,
+    "final_ids": 244,
+    "missing_base_ids": 0,
+    "added_ids": 0,
+    "focused_passed": 26,
+    "process_recovery_passed": 7,
+    "former_environment_group_passed": 13,
+    "full_executed": 244,
+    "full_passed": 244,
+    "failures": 0,
+    "errors": 0,
+    "skips": 0,
+    "full_seconds": 253.412
+  },
+  "readiness_conditions": {
+    "schema_integrity": "PASS",
+    "execution_manifest": "PASS",
+    "diagnostic_preservation": "PASS",
+    "timeout_and_duplicate_prevention": "PASS",
+    "regression": "PASS",
+    "environment_failures": "RESOLVED",
+    "historical_jobs_and_budget": "PRESERVED"
+  },
+  "required_future_approval": "ONE_NEW_CALL_ON_A_NEW_REVIEWED_CONTRACT_AND_JOB",
+  "production_changes": false,
+  "github_operations": false
+}

@@ -146,7 +146,9 @@ class M21CodexExecutionAuditTests(unittest.TestCase):
         digest = isolated_codex._write_exact_schema(source, destination)
         self.assertEqual(destination.read_bytes(), source.read_bytes())
         self.assertEqual(digest, hashlib.sha256(source.read_bytes()).hexdigest())
-        fake = Path("/fixed")
+        fake = self.state / "fixed"
+        fake.mkdir()
+        (fake / "codex").write_bytes(b"audited-codex-binary")
         with patch.object(isolated_codex.shutil, "which", return_value="/usr/bin/bwrap"):
             command = isolated_codex.structured_command(
                 fake / "codex", fake / "auth", fake / "config", fake / "rules",
@@ -156,6 +158,20 @@ class M21CodexExecutionAuditTests(unittest.TestCase):
         self.assertIn("--ephemeral", command)
         self.assertIn("--output-schema", command)
         self.assertNotIn("--unshare-net", command)
+        mount = command.index(str(destination))
+        self.assertEqual(command[mount - 1:mount + 2],
+                         ["--ro-bind", str(destination), "/work/schema.json"])
+        isolated_codex._write_execution_manifest(
+            self.state, command, fake / "codex", digest, self.prompt,
+            "response.json", 30)
+        isolated_codex._verify_execution_preflight(
+            self.state, command, fake / "codex", digest, self.prompt,
+            "response.json", 30)
+        destination.write_text('{"type":"object"}')
+        with self.assertRaisesRegex(RuntimeError, "schema changed"):
+            isolated_codex._verify_execution_preflight(
+                self.state, command, fake / "codex", digest, self.prompt,
+                "response.json", 30)
 
     def test_global_budget_is_not_reset_by_a_new_state_directory(self):
         private = self.state.parent / "private"
