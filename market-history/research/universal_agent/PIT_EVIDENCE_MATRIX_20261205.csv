@@ -1,0 +1,9 @@
+dataset,period,source,retrieved_at_utc,revision_history,usage,license_evidence,pit_status,readiness
+NAVER KOSPI,1996-01-03/2026-10-20,NAVER chart endpoint,2026-10-21T05:00:09.948204Z,none; single snapshot,M1.1 train and validation; M2 discussion,terms not recorded,PIT_UNVERIFIED,exploratory only
+NAVER KOSDAQ,1996-07-02/2026-10-20,NAVER chart endpoint,2026-10-21T05:00:10.369185Z,none; single snapshot,validation fixture,terms not recorded,PIT_UNVERIFIED,fixture only
+Yahoo KOSPI,1996-12-11/2026-10-20,Yahoo chart API,2026-10-21T04:49:45.358721Z,none; current-history snapshot,cross-check; 12 mismatches,terms not recorded,PIT_UNVERIFIED,not authoritative PIT
+Yahoo KOSDAQ,2000-10-16/2026-10-20,Yahoo chart API,2026-10-21T04:49:46.046026Z,none; current-history snapshot,cross-check,terms not recorded,PIT_UNVERIFIED,not independent vintage
+Regime190 indicator inventory,190 indicator rows,mixed sources,2026-10-30/31 audit,mostly missing/unverified,feature readiness only,provider terms often unresolved,0 PIT_VERIFIED; 0 eligible,blocked
+KRX index route,from 2010-01-04,KRX authenticated data,not collected,history availability not evidenced,not used,authentication and license approval required,PIT_UNVERIFIED,approval and vintage capability confirmation needed
+Public Data Portal index route,from 2020-01-01; next-business-day updates,Public Data Portal,not collected,history availability not evidenced,not used,service key and terms required,PIT_UNVERIFIED,approval and vintage capability confirmation needed
+Fed H.15 rates,external KRX study inputs,current historical file snapshot; KRX alignment audited,2026-10 study artifacts,current file may be revised; vintage_verified=0,exploratory external filter,source citation and usage conditions documented; not full license proof,PUBLICATION_TIME_ONLY_VINTAGE_UNVERIFIED,not PIT verified

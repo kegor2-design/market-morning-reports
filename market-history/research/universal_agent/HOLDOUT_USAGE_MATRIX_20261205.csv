@@ -1,0 +1,5 @@
+study,training_or_development,validation_or_test,source_period,known_usage,independent_reuse_allowed,proposed_future_role
+M1.1 KOSPI volatility,through 2018-12-31,2019-01-01/2025-12-31,NAVER snapshot through 2026-10-20,validation metrics and M2 diagnosis,NO,exclude from independent validation; diagnostic only
+M2 initial and v2 review,prior M1.1 result,2019-2025 already inspected,M1.1 bound result and response,discussion and plan selection,NO,do not use to claim independent performance
+KOSPI/KOSDAQ validation fixtures,not applicable,not certified as sealed evaluation,NAVER snapshots through 2026-10-20,environment regression fixtures,NO,never treat test fixtures as research holdout
+Proposed future KOSPI evaluation,freeze on pre-window data,forecast origins 2027-01-04/2029-12-31; outcomes end by 2029-12-31,prospective licensed PIT source,not yet run,YES only after independent sealing and access controls,new sealed evaluation; no tuning after unsealing
