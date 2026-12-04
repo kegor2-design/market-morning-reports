@@ -159,6 +159,37 @@ class M2CollaborationTests(unittest.TestCase):
         self.assertTrue(diagnostic["stderr_truncated"])
         self.assertEqual(diagnostic["max_chars_per_stream"], 4096)
 
+    def test_unverified_evidence_continuation_is_blocked_and_idempotent(self):
+        source = m2.REPO_ROOT / ".universal_private/m2-live-v2-20261205/state.json"
+        before = source.read_bytes()
+        out = Path(self.temp.name) / "continuation"
+        digest = "f7da62db54f64893ed82ef4be360fde378b4a1884556f65c1a2e9dc6f6bcbcc3"
+        plan = m2.continue_unverified_evidence(source, digest, out)
+        again = m2.continue_unverified_evidence(source, digest, out)
+        self.assertEqual(plan, again)
+        self.assertEqual(plan["status"], "BLOCKED_ACTION_REQUIRED")
+        self.assertIsNone(plan["followup_research_contract"])
+        self.assertFalse(plan["automatic_checks"]["codex_output_promoted_pit"])
+        self.assertTrue(all(item["classification"] for item in plan["evidence_items"]))
+        self.assertEqual(source.read_bytes(), before)
+
+    def test_unverified_evidence_continuation_rejects_changed_response(self):
+        source = m2.REPO_ROOT / ".universal_private/m2-live-v2-20261205/state.json"
+        with self.assertRaisesRegex(ValueError, "response hash"):
+            m2.continue_unverified_evidence(source, "0" * 64,
+                Path(self.temp.name) / "must-not-exist")
+
+    def test_evidence_continuation_resume_requires_new_fingerprint(self):
+        source = m2.REPO_ROOT / ".universal_private/m2-live-v2-20261205/state.json"
+        out = Path(self.temp.name) / "continuation"
+        digest = "f7da62db54f64893ed82ef4be360fde378b4a1884556f65c1a2e9dc6f6bcbcc3"
+        m2.continue_unverified_evidence(source, digest, out)
+        record = json.loads((out / "continuation.json").read_text())
+        record["source_response_sha256"] = "different-evidence"
+        (out / "continuation.json").write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "another task"):
+            m2.continue_unverified_evidence(source, digest, out)
+
 
 if __name__ == "__main__":
     unittest.main()

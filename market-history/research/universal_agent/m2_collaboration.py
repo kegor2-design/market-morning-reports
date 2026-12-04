@@ -170,6 +170,94 @@ def preflight_response_schema(path: Path = SCHEMA) -> dict:
             "provider_confirmation_required": True}
 
 
+def continue_unverified_evidence(source_state: Path, expected_response_sha256: str,
+                                 continuation_dir: Path) -> dict:
+    """Read-only audit of one UNVERIFIED review; persist a resumable evidence plan."""
+    source_state = source_state.resolve(strict=True)
+    private_root = GLOBAL_BUDGET_LOCK.parent.resolve(strict=True)
+    if (not source_state.is_relative_to(private_root) or source_state.is_symlink()
+            or source_state.name != "state.json"):
+        raise ValueError("Source checkpoint must be a private M2 state file")
+    original_state_bytes = source_state.read_bytes()
+    state = json.loads(original_state_bytes)
+    if state.get("job_id") != "kospi_volatility_feedback_m2_live_v2_20261205":
+        raise ValueError("Unexpected source M2 Job")
+    review = state.get("latest_review")
+    if not isinstance(review, dict) or review.get("decision") != "UNVERIFIED":
+        raise ValueError("Source Job is not an UNVERIFIED review")
+    if state.get("collaboration_status") != "M2_COLLABORATION_VERIFIED":
+        raise ValueError("Source collaboration record is not verified")
+    response_path = source_state.parent / "codex/call_1/response.json"
+    if sha256(response_path) != expected_response_sha256:
+        raise ValueError("Stored Codex response hash does not match approved evidence")
+    call = state["calls"][0]
+    if (call.get("response_sha256") != expected_response_sha256
+            or call.get("actual_new_call") is not True
+            or state.get("actual_codex_calls") != 1):
+        raise ValueError("Checkpoint does not bind the approved actual response")
+    evidence = json.loads((HERE / "m11_kospi_data_evidence.json").read_text())
+    continuation_dir = continuation_dir.resolve()
+    if continuation_dir.exists():
+        existing_path = continuation_dir / "continuation.json"
+        if existing_path.is_file():
+            existing = json.loads(existing_path.read_text())
+            if existing.get("source_response_sha256") == expected_response_sha256:
+                return existing
+        raise ValueError("Continuation directory already contains another task")
+    continuation_dir.mkdir(mode=0o700, parents=True)
+    evidence_plan = {
+        "schema_version": 1,
+        "continuation_id": "m2_v2_unverified_evidence_continuation",
+        "source_job_id": state["job_id"],
+        "source_response_sha256": expected_response_sha256,
+        "source_checkpoint_sha256": hashlib.sha256(original_state_bytes).hexdigest(),
+        "source_decision": "UNVERIFIED",
+        "research_claim_status": "PIT_UNVERIFIED",
+        "strategy_validation_claim": False,
+        "evidence_items": [
+            {"item": "2019-2025 holdout independence", "classification": "CONFIRMED_RESTRICTION",
+             "finding": "Prior holdout was already inspected; it cannot serve as independent validation.",
+             "source": "bound M1.1 contract and M2 review", "action": "Do not reuse for independent validation."},
+            {"item": "KOSPI observation first-availability timestamps", "classification": "SEPARATE_DATA_OR_PERMISSION_APPROVAL_REQUIRED",
+             "finding": evidence["pit_findings"]["first_availability_per_observation"],
+             "source": "m11_kospi_data_evidence.json", "action": evidence["required_for_pit_verified"]},
+            {"item": "KOSPI revision vintages", "classification": "SEPARATE_DATA_OR_PERMISSION_APPROVAL_REQUIRED",
+             "finding": evidence["pit_findings"]["revision_history_per_observation"],
+             "source": "m11_kospi_data_evidence.json", "action": evidence["required_for_pit_verified"]},
+            {"item": "Independent sealed future evaluation set", "classification": "CURRENTLY_UNAVAILABLE",
+             "finding": "No independent data are present in the approved contract.",
+             "source": "M2 contract available_independent_data=[]", "action": "Require separately reviewed source and sealed protocol."}
+        ],
+        "automatic_checks": {
+            "response_sha256_verified": True,
+            "source_checkpoint_read_only": True,
+            "existing_pit_data_evidence_sha256": sha256(HERE / "m11_kospi_data_evidence.json"),
+            "official_authenticated_data_acquisition_performed": False,
+            "codex_output_promoted_pit": False
+        },
+        "status": "BLOCKED_ACTION_REQUIRED",
+        "next_action": "PROVIDE_LICENSED_OBSERVATION_LEVEL_PIT_VINTAGES_AND_SEALED_INDEPENDENT_DATA",
+        "resume_policy": {
+            "same_evidence_is_idempotent": True,
+            "new_work_requires_new_evidence_fingerprint": True,
+            "automatic_model_call": False,
+            "automatic_data_acquisition": False
+        },
+        "followup_research_contract": None
+    }
+    write_state(continuation_dir / "continuation.json", evidence_plan)
+    write_state(continuation_dir / "final_report.json", {
+        "status": "EVIDENCE_ACTION_REQUIRED",
+        "continuation_id": evidence_plan["continuation_id"],
+        "source_job_id": state["job_id"],
+        "source_response_sha256": expected_response_sha256,
+        "next_action": evidence_plan["next_action"],
+        "followup_research_contract": None})
+    if source_state.read_bytes() != original_state_bytes:
+        raise RuntimeError("Read-only source checkpoint changed during audit")
+    return evidence_plan
+
+
 def load_contract(path: Path) -> tuple[dict, str]:
     if path.is_symlink() or not path.is_file():
         raise ValueError("M2 contract must be a regular file")
