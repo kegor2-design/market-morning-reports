@@ -82,6 +82,20 @@ class M2CollaborationTests(unittest.TestCase):
         self.assertFalse(followup["execution_authorized"])
         self.assertFalse(followup["strategy_validation_claim"])
 
+    def test_one_call_contract_revise_stops_without_retry_and_preserves_plan(self):
+        contract = m2.HERE / "m2_live_collaboration.contract.json"
+        calls, caller = self.caller_for(self.review("REVISE"))
+        state = m2.run(contract, self.state, model_caller=caller)
+        self.assertEqual([number for number, _ in calls], [1])
+        self.assertEqual(state["status"], "BLOCKED")
+        self.assertEqual(state["actual_codex_calls"], 0)
+        self.assertEqual(state["remaining_model_calls"], 0)
+        self.assertEqual(state["collaboration_status"], "M2_COLLABORATION_VERIFIED")
+        self.assertEqual(state["next_action"], "REVIEW_PROPOSED_FOLLOWUP_NO_MODEL_RETRY")
+        followup = json.loads(Path(state["proposed_followup"]).read_text())
+        self.assertEqual(followup["disposition"], "REVISE_REQUIRED_NO_MODEL_BUDGET")
+        self.assertFalse(followup["execution_authorized"])
+
     def test_repeated_revise_stops_without_infinite_retry(self):
         calls, caller = self.caller_for(self.review("REVISE"), self.review("REVISE"))
         state = m2.run(self.contract, self.state, model_caller=caller)

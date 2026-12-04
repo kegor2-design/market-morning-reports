@@ -45,8 +45,11 @@ def load_contract(path: Path) -> tuple[dict, str]:
     prior = (path.parent / value["prior_contract"]).resolve(strict=True)
     if not prior.is_relative_to(HERE) or prior.is_symlink():
         raise ValueError("Prior contract escapes reviewed research scope")
-    if value["budgets"] != {"max_model_calls": 2, "max_revisions": 1,
-                              "max_seconds_per_call": 90}:
+    budgets = value["budgets"]
+    if (set(budgets) != {"max_model_calls", "max_revisions", "max_seconds_per_call"}
+            or budgets["max_model_calls"] not in {1, 2}
+            or budgets["max_revisions"] != 1
+            or budgets["max_seconds_per_call"] != 90):
         raise ValueError("M2 demonstration budget changed")
     if value["permissions"] != {"network": False, "production_access": False,
                                   "execute_model_code": False,
@@ -399,9 +402,22 @@ def run(contract_path: Path, state_dir: Path, *, max_steps: int = 20,
                         state["revision_task"] = {"task_id": "m2_revision_1",
                             "feedback": "Return an ACCEPT, BLOCK, or UNVERIFIED decision with a "
                                         "policy-compliant follow-up; do not request holdout reuse."}
-                        _event(state, "REVISION_PENDING",
-                               "Verified REVISE created one bounded automatic follow-up")
-                        state["next_action"] = "RESERVE_REVISION_REVIEW"
+                        if state["remaining_model_calls"] == 0:
+                            followup = _followup(contract, review)
+                            followup["disposition"] = "REVISE_REQUIRED_NO_MODEL_BUDGET"
+                            followup_path = state_dir / "proposed_followup_contract.json"
+                            write_state(followup_path, followup)
+                            state["proposed_followup"] = str(followup_path)
+                            state["proposed_followup_sha256"] = sha256(followup_path)
+                            _event(state, "BLOCKED",
+                                   "Verified REVISE preserved; no model-call budget remains")
+                            state.update(final_outcome="BLOCKED_ACTION_REQUIRED",
+                                collaboration_status="M2_COLLABORATION_VERIFIED",
+                                next_action="REVIEW_PROPOSED_FOLLOWUP_NO_MODEL_RETRY")
+                        else:
+                            _event(state, "REVISION_PENDING",
+                                   "Verified REVISE created one bounded automatic follow-up")
+                            state["next_action"] = "RESERVE_REVISION_REVIEW"
                 elif decision == "ACCEPT":
                     followup = _followup(contract, review)
                     followup_path = state_dir / "approved_followup_contract.json"
@@ -433,6 +449,7 @@ def run(contract_path: Path, state_dir: Path, *, max_steps: int = 20,
                 "git_head", "coordinator_sha256", "calls", "model_calls_reserved",
                 "actual_codex_calls", "remaining_model_calls", "revision_count",
                 "latest_review", "approved_followup", "approved_followup_sha256",
+                "proposed_followup", "proposed_followup_sha256",
                 "next_action", "user_interventions")}
             report["pit_status"] = "PIT_UNVERIFIED"
             report["strategy_validation_claim"] = False
