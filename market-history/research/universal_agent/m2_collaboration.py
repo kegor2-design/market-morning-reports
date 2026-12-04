@@ -7,13 +7,14 @@ It never activates data, tools, generated code, or production access.
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import re
 import subprocess
 from pathlib import Path
 
-from jsonschema import ValidationError, validate
+from jsonschema import Draft202012Validator, ValidationError, validate
 
 from .engine import locked_state, now, write_state
 from .isolated_codex import _try_reserve_request, call_structured
@@ -28,6 +29,145 @@ GLOBAL_BUDGET_LOCK = REPO_ROOT / ".universal_private" / ".m2_global_budget"
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+_SUPPORTED_SCHEMA_KEYS = {"$schema", "type", "properties", "required",
+                          "additionalProperties", "enum", "const", "items",
+                          "minLength", "maxLength", "minItems", "maxItems"}
+_JSON_TYPES = {"string", "number", "integer", "boolean", "object", "array", "null"}
+
+
+def _value_matches_type(value, kind: str) -> bool:
+    if kind == "null":
+        return value is None
+    if kind == "boolean":
+        return isinstance(value, bool)
+    if kind == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if kind == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return ((kind == "string" and isinstance(value, str))
+            or (kind == "object" and isinstance(value, dict))
+            or (kind == "array" and isinstance(value, list)))
+
+
+def _m2_schema_probe() -> dict:
+    text = "This finding explains the fixed observation without claiming validation."
+    return {"decision": "ACCEPT", "assessment": {
+        "low_event_rate": text, "cutoff_and_zero_alerts": text,
+        "regime_vs_alert": text, "probability_vs_binary_metrics": text,
+        "holdout_reuse": text, "independent_data": text,
+        "time_order_and_pit": text}, "proposal": {
+        "title": "Seal a new chronological validation sample",
+        "hypothesis": "A frozen volatility mapping improves Brier score on new data.",
+        "action": "EVALUATE_ON_SEALED_FUTURE_HOLDOUT",
+        "data_requirement": "NEW_SEALED_POST_2025_KOSPI",
+        "primary_metric": "BRIER_VS_FROZEN_TRAINING_PRIOR",
+        "classification_cutoff_role": "DESCRIPTIVE_ONLY",
+        "time_ordered_training": True,
+        "reuse_2019_2025_for_selection_and_validation": False,
+        "pit_status": "REQUIRES_VERIFICATION", "execution_authorized": False,
+        "rejection_rule": "Reject unless frozen Brier improvement clears uncertainty.",
+        "next_task": "SEAL_INDEPENDENT_DATA",
+        "reasons": ["The old holdout informed planning already.",
+                    "Probability and alert metrics answer different questions."]}}
+
+
+def preflight_response_schema(path: Path = SCHEMA) -> dict:
+    """Offline-check the reviewed M2 schema against the provider's strict subset."""
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("M2 response schema must be a regular file")
+    raw = path.read_bytes()
+    schema = json.loads(raw)
+    Draft202012Validator.check_schema(schema)
+    if schema.get("$schema") != "https://json-schema.org/draft/2020-12/schema":
+        raise ValueError("M2 response schema draft changed")
+    counts = {"objects": 0, "properties": 0, "enums": 0, "enum_values": 0,
+              "consts": 0, "max_depth": 0, "schema_string_chars": 0}
+
+    def visit(node: dict, location: str, depth: int) -> None:
+        if not isinstance(node, dict):
+            raise ValueError(f"{location}: schema node must be an object")
+        unsupported = set(node) - _SUPPORTED_SCHEMA_KEYS
+        if unsupported:
+            raise ValueError(f"{location}: unsupported Structured Outputs keywords: "
+                             f"{sorted(unsupported)}")
+        declared = node.get("type")
+        declared_types = ([declared] if isinstance(declared, str) else declared)
+        if (not isinstance(declared_types, list) or not declared_types
+                or any(kind not in _JSON_TYPES for kind in declared_types)):
+            raise ValueError(f"{location}: schema must specify an explicit supported type")
+        if len(set(declared_types)) != len(declared_types):
+            raise ValueError(f"{location}: duplicate JSON type")
+        counts["max_depth"] = max(counts["max_depth"], depth)
+        if depth > 10:
+            raise ValueError("M2 response schema exceeds provider nesting limit")
+        for key in ("minLength", "maxLength", "minItems", "maxItems"):
+            if key in node and (not isinstance(node[key], int)
+                                or isinstance(node[key], bool) or node[key] < 0):
+                raise ValueError(f"{location}: invalid {key}")
+        if "enum" in node:
+            values = node["enum"]
+            if not isinstance(values, list) or not values:
+                raise ValueError(f"{location}: enum must be a non-empty array")
+            if any(not any(_value_matches_type(value, kind)
+                           for kind in declared_types) for value in values):
+                raise ValueError(f"{location}: enum value does not match explicit type")
+            counts["enums"] += 1
+            counts["enum_values"] += len(values)
+        if "const" in node:
+            if not any(_value_matches_type(node["const"], kind)
+                       for kind in declared_types):
+                raise ValueError(f"{location}: const value does not match explicit type")
+            counts["consts"] += 1
+        if "object" in declared_types:
+            properties = node.get("properties")
+            required = node.get("required")
+            if not isinstance(properties, dict) or not isinstance(required, list):
+                raise ValueError(f"{location}: object properties and required are mandatory")
+            if node.get("additionalProperties") is not False:
+                raise ValueError(f"{location}: additionalProperties must be false")
+            if len(required) != len(set(required)) or set(required) != set(properties):
+                raise ValueError(f"{location}: required must exactly match properties")
+            counts["objects"] += 1
+            counts["properties"] += len(properties)
+            for name, child in properties.items():
+                counts["schema_string_chars"] += len(name)
+                visit(child, f"{location}/properties/{name}", depth + 1)
+        elif any(key in node for key in ("properties", "required", "additionalProperties")):
+            raise ValueError(f"{location}: object keywords require object type")
+        if "array" in declared_types:
+            if "items" not in node:
+                raise ValueError(f"{location}: array items schema is mandatory")
+            visit(node["items"], f"{location}/items", depth + 1)
+        elif "items" in node:
+            raise ValueError(f"{location}: items requires array type")
+        for key in ("enum", "const"):
+            values = node.get(key, []) if key == "enum" else [node[key]] if key in node else []
+            counts["schema_string_chars"] += sum(len(value) for value in values
+                                                  if isinstance(value, str))
+
+    if not isinstance(schema, dict) or schema.get("type") != "object":
+        raise ValueError("M2 response schema root must be an object")
+    visit(schema, "$", 0)
+    if counts["properties"] > 5000 or counts["enum_values"] > 1000:
+        raise ValueError("M2 response schema exceeds provider size limits")
+    if counts["schema_string_chars"] > 120_000:
+        raise ValueError("M2 response schema exceeds provider string limit")
+    validator = Draft202012Validator(schema)
+    probe = _m2_schema_probe()
+    validator.validate(probe)
+    rejected = copy.deepcopy(probe)
+    rejected["proposal"]["primary_metric"] = "UNAPPROVED_METRIC"
+    try:
+        validator.validate(rejected)
+    except ValidationError:
+        pass
+    else:
+        raise ValueError("M2 response schema accepted the invalid offline probe")
+    return {**counts, "schema_sha256": hashlib.sha256(raw).hexdigest(),
+            "valid_probe": "PASS", "invalid_probe": "REJECTED",
+            "provider_confirmation_required": True}
 
 
 def load_contract(path: Path) -> tuple[dict, str]:
@@ -136,6 +276,7 @@ def _attach_execution_manifest(request: dict, call_dir: Path) -> None:
 def call_codex_review(state_dir: Path, call_number: int, prompt: str,
                       timeout: int) -> dict:
     """Execute or recover one reserved real call; never replay uncertainty."""
+    preflight_response_schema(SCHEMA)
     call_dir = state_dir / "codex" / f"call_{call_number}"
     call_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     request_path = call_dir / "request.json"
@@ -294,6 +435,7 @@ def _event(state: dict, target: str, detail: str) -> None:
 def run(contract_path: Path, state_dir: Path, *, max_steps: int = 20,
         model_caller=None) -> dict:
     contract, digest = load_contract(contract_path)
+    preflight_response_schema(SCHEMA)
     if not 1 <= max_steps <= 20:
         raise ValueError("M2 step budget outside bounds")
     state_dir = state_dir.resolve()

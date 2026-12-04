@@ -173,6 +173,33 @@ class M21CodexExecutionAuditTests(unittest.TestCase):
                 self.state, command, fake / "codex", digest, self.prompt,
                 "response.json", 30)
 
+    def test_m2_schema_is_provider_subset_compatible_offline(self):
+        audit = m2.preflight_response_schema()
+        self.assertEqual(audit["valid_probe"], "PASS")
+        self.assertEqual(audit["invalid_probe"], "REJECTED")
+        self.assertTrue(audit["provider_confirmation_required"])
+
+    def test_missing_explicit_const_type_reproduces_provider_rejection(self):
+        schema = json.loads(m2.SCHEMA.read_text())
+        del schema["properties"]["proposal"]["properties"]["primary_metric"]["type"]
+        path = self.state / "missing-type.schema.json"
+        path.write_text(json.dumps(schema))
+        with self.assertRaisesRegex(ValueError, "must specify an explicit supported type"):
+            m2.preflight_response_schema(path)
+
+    def test_invalid_schema_stops_before_request_or_runner(self):
+        schema = json.loads(m2.SCHEMA.read_text())
+        schema["properties"]["proposal"]["required"].remove("primary_metric")
+        path = self.state / "invalid-required.schema.json"
+        path.write_text(json.dumps(schema))
+        call_state = self.state / "preflight-stop"
+        with (patch.object(m2, "SCHEMA", path),
+              patch.object(m2, "call_structured") as runner,
+              self.assertRaisesRegex(ValueError, "required must exactly match properties")):
+            m2.call_codex_review(call_state, 1, self.prompt, 30)
+        self.assertFalse(call_state.exists())
+        runner.assert_not_called()
+
     def test_global_budget_is_not_reset_by_a_new_state_directory(self):
         private = self.state.parent / "private"
         for index in (1, 2):
