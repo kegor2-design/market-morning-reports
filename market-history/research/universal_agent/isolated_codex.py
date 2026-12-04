@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 from jsonschema import ValidationError, validate
@@ -104,6 +105,83 @@ def _inputs(state_dir: Path) -> tuple[Path, Path, Path, Path, Path]:
     return state_dir, codex, auth, config, rules
 
 
+def _write_exact_schema(source: Path, destination: Path) -> str:
+    """Atomically copy validated schema bytes without state metadata mutation."""
+    if source.is_symlink() or not source.is_file():
+        raise ValueError('Output schema must be a regular file')
+    raw = source.read_bytes()
+    json.loads(raw)
+    descriptor, temporary = tempfile.mkstemp(prefix='.schema-', dir=destination.parent)
+    try:
+        with os.fdopen(descriptor, 'wb') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, destination)
+        directory = os.open(destination.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    digest = hashlib.sha256(raw).hexdigest()
+    if hashlib.sha256(destination.read_bytes()).hexdigest() != digest:
+        raise OSError('Executed output schema differs from reviewed schema')
+    return digest
+
+
+def structured_command(codex: Path, auth: Path, config: Path, rules: Path,
+                       work_dir: Path, output_name: str, prompt: str) -> list[str]:
+    """Build the exact audited CLI command without executing it."""
+    bwrap = shutil.which('bwrap')
+    if not bwrap:
+        raise RuntimeError('SECURE_RUNNER_UNAVAILABLE')
+    return [bwrap, '--die-with-parent', '--unshare-user', '--unshare-pid',
+            '--unshare-ipc', '--unshare-uts',
+            '--ro-bind', '/usr', '/usr', '--ro-bind', '/lib', '/lib',
+            '--ro-bind', '/lib64', '/lib64', '--ro-bind', '/bin', '/bin',
+            '--dev-bind', '/dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp',
+            '--dir', '/auth', '--ro-bind', str(codex), '/codex',
+            '--ro-bind', str(auth), '/auth/auth.json',
+            '--ro-bind', str(config), '/auth/config.toml',
+            '--ro-bind', str(rules), '/auth/rules',
+            '--ro-bind', '/etc/ssl', '/etc/ssl',
+            '--ro-bind', '/etc/resolv.conf', '/etc/resolv.conf',
+            '--ro-bind', '/etc/hosts', '/etc/hosts',
+            '--ro-bind', '/etc/nsswitch.conf', '/etc/nsswitch.conf',
+            '--bind', str(work_dir), '/work',
+            '--setenv', 'HOME', '/auth', '--setenv', 'CODEX_HOME', '/auth',
+            '--setenv', 'PATH', '/usr/bin:/bin', '--chdir', '/work', '--',
+            '/codex', '--ask-for-approval', 'never', 'exec', '--sandbox', 'read-only',
+            '--ephemeral', '--skip-git-repo-check', '--output-schema', '/work/schema.json',
+            '--output-last-message', '/work/' + output_name, prompt]
+
+
+def _write_execution_manifest(work_dir: Path, command: list[str], codex: Path,
+                              schema_sha256: str, prompt: str, output_name: str,
+                              timeout: int) -> None:
+    """Persist non-secret execution bindings before starting the subprocess."""
+    encoded_command = json.dumps(command, ensure_ascii=False,
+                                 separators=(',', ':')).encode()
+    write_state(work_dir / 'execution_manifest.json', {
+        'schema_version': 1,
+        'codex_binary_sha256': hashlib.sha256(codex.read_bytes()).hexdigest(),
+        'executed_schema_sha256': schema_sha256,
+        'input_sha256': hashlib.sha256(prompt.encode()).hexdigest(),
+        'command_sha256': hashlib.sha256(encoded_command).hexdigest(),
+        'output_name': output_name,
+        'timeout_seconds': timeout,
+        'cwd_inside_sandbox': '/work',
+        'stdin_mode': 'EMPTY',
+        'stdout_stderr_mode': 'CAPTURED_TEXT',
+        'prompt_transport': 'ARGV',
+        'sandbox': 'BWRAP_CODEX_READ_ONLY',
+    })
+
+
 def call_structured(prompt: str, schema: Path, output_name: str,
                     work_dir: Path, *, timeout: int = 90) -> subprocess.CompletedProcess:
     """Call Codex with only the research work dir and its own auth/config visible."""
@@ -113,29 +191,11 @@ def call_structured(prompt: str, schema: Path, output_name: str,
     work_dir, codex, auth, config, rules = _inputs(work_dir)
     if (work_dir / output_name).exists():
         raise ValueError('Prior Codex output exists; review before another call')
-    write_state(work_dir / 'schema.json', json.loads(schema.read_text()))
-    bwrap = shutil.which('bwrap')
-    if not bwrap:
-        raise RuntimeError('SECURE_RUNNER_UNAVAILABLE')
-    command = [bwrap, '--die-with-parent', '--unshare-user', '--unshare-pid',
-               '--unshare-ipc', '--unshare-uts',
-               '--ro-bind', '/usr', '/usr', '--ro-bind', '/lib', '/lib',
-               '--ro-bind', '/lib64', '/lib64', '--ro-bind', '/bin', '/bin',
-               '--dev-bind', '/dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp',
-               '--dir', '/auth', '--ro-bind', str(codex), '/codex',
-               '--ro-bind', str(auth), '/auth/auth.json',
-               '--ro-bind', str(config), '/auth/config.toml',
-               '--ro-bind', str(rules), '/auth/rules',
-               '--ro-bind', '/etc/ssl', '/etc/ssl',
-               '--ro-bind', '/etc/resolv.conf', '/etc/resolv.conf',
-               '--ro-bind', '/etc/hosts', '/etc/hosts',
-               '--ro-bind', '/etc/nsswitch.conf', '/etc/nsswitch.conf',
-               '--bind', str(work_dir), '/work',
-               '--setenv', 'HOME', '/auth', '--setenv', 'CODEX_HOME', '/auth',
-               '--setenv', 'PATH', '/usr/bin:/bin', '--chdir', '/work', '--',
-               '/codex', '--ask-for-approval', 'never', 'exec', '--sandbox', 'read-only',
-               '--ephemeral', '--skip-git-repo-check', '--output-schema', '/work/schema.json',
-               '--output-last-message', '/work/' + output_name, prompt]
+    schema_sha256 = _write_exact_schema(schema, work_dir / 'schema.json')
+    command = structured_command(codex, auth, config, rules, work_dir,
+                                 output_name, prompt)
+    _write_execution_manifest(work_dir, command, codex, schema_sha256, prompt,
+                              output_name, timeout)
     return subprocess.run(command, capture_output=True, text=True, input='',
                           timeout=timeout, env={'PATH': '/usr/bin:/bin'}, check=False)
 

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sys
 import tempfile
@@ -109,6 +110,7 @@ class IsolatedCodexTests(unittest.TestCase):
                 (state / 'ai_response.json').write_text(json.dumps(value))
                 return SimpleNamespace(returncode=0, stderr='model: fixture-model\n', stdout='')
             fake = Path(temp) / 'codex'
+            fake.write_bytes(b'fixed codex executable fixture')
             with (patch.object(isolated_codex, '_inputs', return_value=(state, fake, fake, fake, fake)),
                   patch.object(isolated_codex, 'probe_secure_runner',
                                return_value={'status': 'SECURE_RUNNER_VERIFIED'}),
@@ -123,6 +125,15 @@ class IsolatedCodexTests(unittest.TestCase):
             self.assertIn('--sandbox', calls[0])
             self.assertIn('read-only', calls[0])
             self.assertIn('--ro-bind', calls[0])
+            manifest_path = state / 'execution_manifest.json'
+            manifest = json.loads(manifest_path.read_text())
+            self.assertEqual(manifest['executed_schema_sha256'], hashlib.sha256(
+                isolated_codex.SCHEMA.read_bytes()).hexdigest())
+            self.assertEqual(manifest['input_sha256'], hashlib.sha256(
+                isolated_codex.prompt_for('Study crash risk').encode()).hexdigest())
+            self.assertEqual(manifest['codex_binary_sha256'], hashlib.sha256(
+                fake.read_bytes()).hexdigest())
+            self.assertEqual(manifest['stdin_mode'], 'EMPTY')
 
     def test_uncertain_prior_call_is_not_repeated(self):
         with tempfile.TemporaryDirectory() as temp:

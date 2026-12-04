@@ -11,19 +11,19 @@ import hashlib
 import json
 import re
 import subprocess
-import time
 from pathlib import Path
 
 from jsonschema import ValidationError, validate
 
-from .engine import canonical, locked_state, now, write_state
+from .engine import locked_state, now, write_state
 from .isolated_codex import _try_reserve_request, call_structured
-from .self_repair import redact
+from .self_repair import redact_bounded
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[2]
 SCHEMA = HERE / "m2_review.schema.json"
 TERMINAL = {"BLOCKED_DATA", "BLOCKED", "FAILED", "COMPLETED"}
+GLOBAL_BUDGET_LOCK = REPO_ROOT / ".universal_private" / ".m2_global_budget"
 
 
 def sha256(path: Path) -> str:
@@ -99,10 +99,35 @@ def _session_id(completed: subprocess.CompletedProcess) -> str | None:
     return match.group(1) if match else None
 
 
-def _diagnostic(completed: subprocess.CompletedProcess) -> str:
-    """Redact the failure tail without losing it to redact's 500-byte bound."""
-    combined = (completed.stderr or "") + "\n" + (completed.stdout or "")
-    return redact(combined[-500:])
+def _text(value) -> str:
+    if value is None:
+        return ""
+    return value.decode("utf-8", errors="replace") if isinstance(value, bytes) else str(value)
+
+
+def _diagnostic(*, stdout=None, stderr=None, limit: int = 4096) -> dict:
+    """Preserve separately redacted stream tails and their truncation metadata."""
+    out, err = _text(stdout), _text(stderr)
+    return {
+        "stdout_tail": redact_bounded(out, max_chars=limit, keep_tail=True),
+        "stderr_tail": redact_bounded(err, max_chars=limit, keep_tail=True),
+        "stdout_chars": len(out),
+        "stderr_chars": len(err),
+        "stdout_truncated": len(out) > limit,
+        "stderr_truncated": len(err) > limit,
+        "max_chars_per_stream": limit,
+    }
+
+
+def _attach_execution_manifest(request: dict, call_dir: Path) -> None:
+    path = call_dir / "execution_manifest.json"
+    if not path.is_file() or path.is_symlink():
+        return
+    manifest = json.loads(path.read_text())
+    request["execution_manifest_sha256"] = sha256(path)
+    request["executed_schema_sha256"] = manifest.get("executed_schema_sha256")
+    request["command_sha256"] = manifest.get("command_sha256")
+    request["codex_binary_sha256"] = manifest.get("codex_binary_sha256")
 
 
 def call_codex_review(state_dir: Path, call_number: int, prompt: str,
@@ -138,17 +163,31 @@ def call_codex_review(state_dir: Path, call_number: int, prompt: str,
     try:
         completed = call_structured(prompt, SCHEMA, response_path.name, call_dir,
                                     timeout=timeout)
-    except Exception as exc:
+    except subprocess.TimeoutExpired as exc:
+        _attach_execution_manifest(request, call_dir)
         request.update(status="UNVERIFIED", ended_at_utc=now(),
-                       error_type=type(exc).__name__)
+                       execution_status="TIMED_OUT", error_type="TIMEOUT",
+                       diagnostic=_diagnostic(stdout=exc.stdout, stderr=exc.stderr))
         write_state(request_path, request)
         return {"status": "UNVERIFIED", "actual_new_call": True,
-                "call_kind": "REAL_CODEX_CLI",
+                "call_kind": "REAL_CODEX_CLI", "request": request,
+                "reason": "Codex outcome is uncertain after timeout"}
+    except Exception as exc:
+        _attach_execution_manifest(request, call_dir)
+        request.update(status="UNVERIFIED", ended_at_utc=now(),
+                       execution_status="LAUNCH_OR_LOCAL_FAILURE",
+                       error_type=type(exc).__name__,
+                       diagnostic=_diagnostic(stderr=str(exc)))
+        write_state(request_path, request)
+        return {"status": "UNVERIFIED", "actual_new_call": True,
+                "call_kind": "REAL_CODEX_CLI", "request": request,
                 "reason": "Codex launch or completion was not verified"}
+    _attach_execution_manifest(request, call_dir)
     request.update(ended_at_utc=now(), exit_code=completed.returncode,
                    execution_status="RETURNED" if completed.returncode == 0 else "FAILED",
                    session_id=_session_id(completed),
-                   diagnostic=_diagnostic(completed))
+                   diagnostic=_diagnostic(stdout=completed.stdout,
+                                          stderr=completed.stderr))
     if completed.returncode != 0 or not response_path.is_file():
         request["status"] = "FAILED"
         write_state(request_path, request)
@@ -225,6 +264,24 @@ def _new_state(contract: dict, digest: str) -> dict:
             "next_action": "RESERVE_CODEX_REVIEW"}
 
 
+def _globally_reserved_calls(job_id: str) -> int:
+    """Count durable reservations for one M2 job across private state roots."""
+    total = 0
+    private_root = GLOBAL_BUDGET_LOCK.parent
+    if not private_root.is_dir():
+        return 0
+    for path in private_root.glob("m2-*/state.json"):
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError("Unsafe M2 checkpoint in global budget scan")
+        state = json.loads(path.read_text())
+        if state.get("job_id") == job_id:
+            value = state.get("model_calls_reserved")
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise RuntimeError("Invalid M2 reservation count")
+            total += value
+    return total
+
+
 def _event(state: dict, target: str, detail: str) -> None:
     state["events"].append({"at_utc": now(), "from": state["status"],
                             "to": target, "detail": detail})
@@ -238,6 +295,10 @@ def run(contract_path: Path, state_dir: Path, *, max_steps: int = 20,
         raise ValueError("M2 step budget outside bounds")
     state_dir = state_dir.resolve()
     caller = model_caller or call_codex_review
+    real_mode = model_caller is None
+    if real_mode and (not state_dir.is_relative_to(GLOBAL_BUDGET_LOCK.parent)
+                      or state_dir == GLOBAL_BUDGET_LOCK.parent):
+        raise ValueError("Real M2 state must remain under the private research root")
     with locked_state(state_dir) as state_path:
         if state_path.exists():
             state = json.loads(state_path.read_text())
@@ -261,18 +322,44 @@ def run(contract_path: Path, state_dir: Path, *, max_steps: int = 20,
                                  next_action="MODEL_BUDGET_REVIEW")
                     write_state(state_path, state)
                     break
-                call_number = state["model_calls_reserved"] + 1
-                feedback = state.get("revision_task", {}).get("feedback", "")
-                prompt = _prompt(contract, call_number, feedback)
-                call_record = {"call_number": call_number,
-                    "purpose": "INITIAL_RESEARCH_REVIEW" if call_number == 1 else "REVISION_REVIEW",
-                    "input_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
-                    "status": "RESERVED", "reserved_at_utc": now()}
-                state["calls"].append(call_record)
-                state["model_calls_reserved"] += 1
-                state["remaining_model_calls"] -= 1
-                state["next_action"] = f"WAIT_FOR_CODEX_CALL_{call_number}"
-                write_state(state_path, state)
+                if real_mode:
+                    with locked_state(GLOBAL_BUDGET_LOCK):
+                        globally_reserved = _globally_reserved_calls(state["job_id"])
+                        if globally_reserved >= contract["budgets"]["max_model_calls"]:
+                            state["remaining_model_calls"] = 0
+                            _event(state, "BLOCKED", "Global model-call budget exhausted")
+                            state.update(final_outcome="BLOCKED_ACTION_REQUIRED",
+                                         collaboration_status="UNVERIFIED",
+                                         next_action="MODEL_BUDGET_REVIEW")
+                            write_state(state_path, state)
+                            break
+                        call_number = state["model_calls_reserved"] + 1
+                        feedback = state.get("revision_task", {}).get("feedback", "")
+                        prompt = _prompt(contract, call_number, feedback)
+                        call_record = {"call_number": call_number,
+                            "purpose": "INITIAL_RESEARCH_REVIEW" if call_number == 1
+                                       else "REVISION_REVIEW",
+                            "input_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+                            "status": "RESERVED", "reserved_at_utc": now()}
+                        state["calls"].append(call_record)
+                        state["model_calls_reserved"] += 1
+                        state["remaining_model_calls"] -= 1
+                        state["next_action"] = f"WAIT_FOR_CODEX_CALL_{call_number}"
+                        write_state(state_path, state)
+                else:
+                    call_number = state["model_calls_reserved"] + 1
+                    feedback = state.get("revision_task", {}).get("feedback", "")
+                    prompt = _prompt(contract, call_number, feedback)
+                    call_record = {"call_number": call_number,
+                        "purpose": "INITIAL_RESEARCH_REVIEW" if call_number == 1
+                                   else "REVISION_REVIEW",
+                        "input_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+                        "status": "RESERVED", "reserved_at_utc": now()}
+                    state["calls"].append(call_record)
+                    state["model_calls_reserved"] += 1
+                    state["remaining_model_calls"] -= 1
+                    state["next_action"] = f"WAIT_FOR_CODEX_CALL_{call_number}"
+                    write_state(state_path, state)
                 result = caller(state_dir, call_number, prompt,
                                 contract["budgets"]["max_seconds_per_call"])
                 is_real = result.get("call_kind") == "REAL_CODEX_CLI"

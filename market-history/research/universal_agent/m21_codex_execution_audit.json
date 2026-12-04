@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "audit_date": "2026-12-05",
+  "base_git_sha": "ea6c0220ceccdc5cee8b8f3ef9b83f7b51be360a",
+  "result": "ROOT_CAUSE_PARTIALLY_IDENTIFIED",
+  "new_actual_codex_calls": 0,
+  "historical_actual_codex_calls": 2,
+  "historical_verified_responses": 0,
+  "model_call_budget": {
+    "maximum": 2,
+    "reserved": 2,
+    "remaining": 0,
+    "preserved": true
+  },
+  "confirmed_defect": {
+    "type": "EXECUTED_SCHEMA_MUTATED_AFTER_REVIEW",
+    "reviewed_schema_sha256": "431b740162c4674af477aba4e3b34c0dd5d8088cdeb63899edb9322309fe8c65",
+    "attempt_1_executed_schema_sha256": "690a99d7e1d5eb9433fff667a97929f86a7922bc408fef53876d859342de16a8",
+    "attempt_2_executed_schema_sha256": "7c4df9f59e9cfe96182b2d9cc57af7b597e648445ee54e9d87d5132f71805730",
+    "mutation": "write_state injected updated_at_utc",
+    "caused_historical_exit_1": "PARTIALLY_CONFIRMED_NO_RETAINED_ERROR_TAIL"
+  },
+  "historical_calls": [
+    {
+      "session_id": "01a23c86-e4d6-7f22-9f2d-f0f86c3b68dc",
+      "exit_code": 1,
+      "response_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "session_id": "01a23c87-e98e-7e92-b574-4cb63c386387",
+      "exit_code": 1,
+      "response_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "tests": {
+    "base_ids": 235,
+    "audited_tree_ids": 244,
+    "missing_base_ids": 0,
+    "new_m21_ids": 9,
+    "focused_passed": 26,
+    "process_recovery_isolated_passed": 7,
+    "full_executed": 244,
+    "full_failures": 13,
+    "base_matching_environment_failures": 10,
+    "transient_full_run_timing_failures": 3
+  },
+  "actual_retry_ready": false,
+  "minimum_additional_call_budget": 1,
+  "retry_requires": [
+    "separately reviewed contract and job",
+    "clean committed tree",
+    "byte-exact schema preflight",
+    "CLI option revalidation",
+    "execution manifest and diagnostic capture",
+    "bounded timeout",
+    "historical checkpoint preservation"
+  ],
+  "production_changes": false,
+  "checkpoint_preserved": true
+}

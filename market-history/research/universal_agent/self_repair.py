@@ -34,6 +34,15 @@ def redact(value: str) -> str:
     return SECRET.sub(lambda match: match.group(1) + '=[REDACTED]', value)[:500]
 
 
+def redact_bounded(value: str, *, max_chars: int = 4096,
+                   keep_tail: bool = False) -> str:
+    """Redact before applying a caller-selected diagnostic size bound."""
+    if not 1 <= max_chars <= 16_384:
+        raise ValueError('Redaction bound outside safe limits')
+    redacted = SECRET.sub(lambda match: match.group(1) + '=[REDACTED]', value)
+    return redacted[-max_chars:] if keep_tail else redacted[:max_chars]
+
+
 def redact_record(value):
     if isinstance(value, str):
         return redact(value)

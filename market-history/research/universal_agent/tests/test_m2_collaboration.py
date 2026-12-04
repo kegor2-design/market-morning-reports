@@ -138,12 +138,12 @@ class M2CollaborationTests(unittest.TestCase):
         self.assertEqual(state["model_calls_reserved"], 1)
 
     def test_failure_diagnostic_preserves_redacted_process_tail(self):
-        completed = SimpleNamespace(
-            stderr="discarded-prefix-" * 80 + "\nERROR: output schema rejected",
+        diagnostic = m2._diagnostic(
+            stderr="discarded-prefix-" * 400 + "\nERROR: output schema rejected",
             stdout="")
-        diagnostic = m2._diagnostic(completed)
-        self.assertIn("ERROR: output schema rejected", diagnostic)
-        self.assertNotIn("discarded-prefix-" * 40, diagnostic)
+        self.assertIn("ERROR: output schema rejected", diagnostic["stderr_tail"])
+        self.assertTrue(diagnostic["stderr_truncated"])
+        self.assertEqual(diagnostic["max_chars_per_stream"], 4096)
 
 
 if __name__ == "__main__":
