@@ -1,3 +1,34 @@
+# Session C intelligence integration handoff, verified 2026-12-02
+
+Branch `research/universal-agent-session-c-intelligence-e2e-20261123`. Implementation SHA `511dcbe16d307a54f0a5e21dd0d8fa4defe61dcc`. AGENT_STATUS.json contains the current gate verdicts, phases, test totals and evidence paths. Earlier sections below retain the historical handoffs.
+
+Read the existing checkpoints without submitting another goal:
+
+```bash
+cd /home/kegor2/market-morning-reports-session-c-intelligence-e2e
+git status --short --branch
+export PYTHONPATH="$PWD/market-history/research"
+for queue in holdout_sep kr_forward ssh_rule_recovery review_wait
+do
+  /home/kegor2/stock_env/bin/python -m universal_agent.research_runtime status --queue-dir ".universal_private/$queue"
+done
+```
+
+The next model step is a local preflight. These commands require no key and send no request:
+
+```bash
+/home/kegor2/stock_env/bin/python -m universal_agent.research_runtime propose-plan --queue-dir .universal_private/plan_a --goal '미국 국채 금리차·SOFR 변화에서 선행 관계를 찾아 독립 구간에서 검증하라.'
+/home/kegor2/stock_env/bin/python -m universal_agent.research_runtime propose-plan --queue-dir .universal_private/plan_b --goal '한국 증시 급락에 앞서는 시장 구조 변화를 탐색하고 예측 가능성을 검증하라.'
+```
+
+Before live planning, the owner must confirm project/model access, current rates, the project's spend settings and tolerance for billing overrun. Provide the project-specific credentials in the operator environment. The separately authorized, owner-only permit must include every preflight scope field plus status APPROVED, project, expires_at_utc, max_cost_usd and accept_billing_overrun. Live use takes the explicit `--model-approval` option. One project's other clients are outside this worktree lock. An unresolved .model_in_flight.json requires provider-side reconciliation. Preserve both that record and the per-goal reservation.
+
+A future repair trial uses a fresh isolated Korean repair goal with `submit --await-patch-review`, then `run`. From its pending repair task use `propose-repair` with the same queue and goal. This sends only the scope preflight until a distinct disclosure and cost permit is supplied. After candidate generation the host reviews the complete replacement. Its private kr_patch_approval.json binds status APPROVED, goal_id, failed_source_sha256, origin and replacement_sha256. Model output alone cannot approve the patch. Run the same queue within its original deadline. Expired goals stay blocked.
+
+The open data dependency is a sanctioned historical KRX index, spot/futures flow and breadth product with row-level release, access and revision history. The local KIS comparison used a completed retrospective interval. Preregister a new prospective window for an independent PIT-qualified test. Multihour and physical-network or reboot trials require an appropriate environment. No research worker is installed as a service.
+
+---
+
 # Next research actions
 
 ## Approved local API recovery DAG handoff — 2026-11-18

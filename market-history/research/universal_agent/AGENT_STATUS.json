@@ -2,8 +2,8 @@
   "schema_version": 1,
   "session_a_completed": false,
   "branch": "research/universal-agent-session-c-intelligence-e2e-20261123",
-  "last_verified_commit": "fee8b2f6dca8b112fed865e6e02ba07871029ccb",
-  "last_checkpoint": "/home/kegor2/market-morning-reports-session-c-intelligence-e2e/.universal_private/intelligence_audit/p0.json",
+  "last_verified_commit": "511dcbe16d307a54f0a5e21dd0d8fa4defe61dcc",
+  "last_checkpoint": "/home/kegor2/market-morning-reports-session-c-intelligence-e2e/.universal_private/review_wait/state.json",
   "gates": {
     "PERSISTENT_JOB_QUEUE_VERIFIED": "PASS",
     "SESSION_INDEPENDENT_RUNTIME_VERIFIED": "PASS",
@@ -45,10 +45,17 @@
     "REAL_AI_PLAN_GENERATION_VERIFIED": "BLOCKED",
     "AI_GENERATED_REPAIR_VERIFIED": "BLOCKED",
     "OFFICIAL_KR_SOURCE_VERIFIED": "BLOCKED",
-    "ACTUAL_DISCONNECT_RECOVERY_VERIFIED": "BLOCKED",
-    "LONG_RUNNING_RESEARCH_VERIFIED": "BLOCKED"
+    "ACTUAL_DISCONNECT_RECOVERY_VERIFIED": "PASS",
+    "LONG_RUNNING_RESEARCH_VERIFIED": "BLOCKED",
+    "REVIEWED_EXPLORATORY_MARKET_E2E_VERIFIED": "PASS",
+    "TEMPORAL_HOLDOUT_SCORING_VERIFIED": "PASS",
+    "MODEL_ADAPTER_OFFLINE_VERIFIED": "PASS",
+    "BOUNDED_MODEL_RESERVATION_VERIFIED": "PASS",
+    "BOUNDED_REVIEW_WAIT_VERIFIED": "PASS",
+    "REVIEWED_SOURCE_DISCOVERY_VERIFIED": "PASS",
+    "ACTUAL_REBOOT_TRIAL": "SKIP"
   },
-  "gate_scope": "R1–R8 loopback, T1–T8 observed programs on the same boot with two seconds shutdown grace; late supervisor restart cannot bound unattended outage. Model/DAG policy gates use injected proposals only.",
+  "gate_scope": "Current judgments are in gates and session_c_gates. R1–R8 cover loopback recovery. Whole-program deadlines cover observed same-boot worker/supervisor cases, including separate shutdown grace. Model-to-DAG and repair proposal tests use simulated transport. Actual SSH used two loopback connections. Market results are exploratory. Earlier session, continuation and iteration objects are historical snapshots.",
   "ready_for_live_market_research": false,
   "remaining_work": [
     "AI_RESEARCH_PLANNER_VERIFIED",
@@ -68,11 +75,10 @@
     "REAL_AI_PLAN_GENERATION_VERIFIED",
     "AI_GENERATED_REPAIR_VERIFIED",
     "OFFICIAL_KR_SOURCE_VERIFIED",
-    "ACTUAL_DISCONNECT_RECOVERY_VERIFIED",
     "LONG_RUNNING_RESEARCH_VERIFIED"
   ],
-  "next_action": "Integrate bounded model proposal transport and reviewed repair selection",
-  "resume_command": "cd /home/kegor2/market-morning-reports-session-c-intelligence-e2e && git status --short --branch",
+  "next_action": "Review the project-specific paid model scope and official Korean vintage access. See NEXT_ACTION.md for local read-only commands.",
+  "resume_command": "cd /home/kegor2/market-morning-reports-session-c-intelligence-e2e && PYTHONPATH=market-history/research /home/kegor2/stock_env/bin/python -m universal_agent.research_runtime status --queue-dir .universal_private/review_wait",
   "session_b_completed": true,
   "session_b_branch": "research/universal-agent-session-b-completion-20261117",
   "session_b_base_commit": "497782dff9fe911ff9e1c4ff727aec3423d259bf",
@@ -152,8 +158,8 @@
   "session_c_branch": "research/universal-agent-session-c-intelligence-e2e-20261123",
   "session_c_base_commit": "cea23c0070c445c402f1def51e324ddbb03a1a13",
   "session_c_continuation_start_commit": "cd5aefef1479203fc994371e183cb7be31f9d295",
-  "session_c_last_verified_code_commit": "fee8b2f6dca8b112fed865e6e02ba07871029ccb",
-  "session_c_phase": "P1_MODEL_INTEGRATION",
+  "session_c_last_verified_code_commit": "511dcbe16d307a54f0a5e21dd0d8fa4defe61dcc",
+  "session_c_phase": "FINAL_VERIFIED_AWAITING_MODEL_AND_SOURCE_APPROVALS",
   "session_c_gates": {
     "PERSISTENT_JOB_QUEUE_VERIFIED": "PASS",
     "SESSION_INDEPENDENT_RUNTIME_VERIFIED": "PASS",
@@ -195,8 +201,15 @@
     "REAL_AI_PLAN_GENERATION_VERIFIED": "BLOCKED",
     "AI_GENERATED_REPAIR_VERIFIED": "BLOCKED",
     "OFFICIAL_KR_SOURCE_VERIFIED": "BLOCKED",
-    "ACTUAL_DISCONNECT_RECOVERY_VERIFIED": "BLOCKED",
-    "LONG_RUNNING_RESEARCH_VERIFIED": "BLOCKED"
+    "ACTUAL_DISCONNECT_RECOVERY_VERIFIED": "PASS",
+    "LONG_RUNNING_RESEARCH_VERIFIED": "BLOCKED",
+    "REVIEWED_EXPLORATORY_MARKET_E2E_VERIFIED": "PASS",
+    "TEMPORAL_HOLDOUT_SCORING_VERIFIED": "PASS",
+    "MODEL_ADAPTER_OFFLINE_VERIFIED": "PASS",
+    "BOUNDED_MODEL_RESERVATION_VERIFIED": "PASS",
+    "BOUNDED_REVIEW_WAIT_VERIFIED": "PASS",
+    "REVIEWED_SOURCE_DISCOVERY_VERIFIED": "PASS",
+    "ACTUAL_REBOOT_TRIAL": "SKIP"
   },
   "session_c_research_goal_states": {
     "research_b7188d9b5674": "RESEARCH_COMPLETED_EXPLORATORY_LOCAL_FIXTURE",
@@ -211,7 +224,13 @@
     "research_c82cdf92d25e": "RESEARCH_COMPLETED_EXPLORATORY",
     "research_b40f4deea759": "RESEARCH_UNSUPPORTED",
     "research_4feaa3d81380": "RESEARCH_UNSUPPORTED",
-    "research_88aa9824ac88": "RESEARCH_UNSUPPORTED"
+    "research_88aa9824ac88": "RESEARCH_UNSUPPORTED",
+    "research_52c57e028b23": "COMPLETED_EXPLORATORY",
+    "research_ca851da90ad7": "COMPLETED_EXPLORATORY",
+    "research_673a92cadd52": "COMPLETED_EXPLORATORY",
+    "research_020072fffbe2": "UNSUPPORTED",
+    "research_4db61b611e0c": "COMPLETED_EXPLORATORY",
+    "research_cdab137ddeb2": "COMPLETED_EXPLORATORY"
   },
   "session_c_running_worker": null,
   "session_c_private_checkpoints": [
@@ -221,14 +240,22 @@
     "/home/kegor2/market-morning-reports-session-c-finalization/.universal_private/final_regime/state.json",
     "/home/kegor2/market-morning-reports-session-c-finalization/.universal_private/final_unsupported/state.json",
     "/home/kegor2/market-morning-reports-session-c-finalization/.universal_private/final_us_holdout_201903/state.json",
-    "/home/kegor2/market-morning-reports-session-c-finalization/.universal_private/final_walk_forward/state.json"
+    "/home/kegor2/market-morning-reports-session-c-finalization/.universal_private/final_walk_forward/state.json",
+    "/home/kegor2/market-morning-reports-session-c-intelligence-e2e/.universal_private/holdout_sep/state.json",
+    "/home/kegor2/market-morning-reports-session-c-intelligence-e2e/.universal_private/kr_forward/state.json",
+    "/home/kegor2/market-morning-reports-session-c-intelligence-e2e/.universal_private/ssh_rule_recovery/state.json",
+    "/home/kegor2/market-morning-reports-session-c-intelligence-e2e/.universal_private/review_wait/state.json"
   ],
   "session_c_test_results": {
-    "universal_agent": "PASS 194 (server user execution)",
+    "universal_agent": "PASS 220",
     "regime190": "PASS 55",
     "detached_shell_exit": "PASS 2 bounded goals",
-    "actual_ssh_disconnect": "BLOCKED not exercised",
-    "new_queue_fault_matrix": "PARTIAL: SIGKILL, injected storage and provider failure pass; model and strict time budget unverified"
+    "actual_ssh_disconnect": "PASS loopback SSH, actual disconnect/reconnect within one boot",
+    "new_queue_fault_matrix": "PASS R1–R8 loopback; general rollback BLOCKED",
+    "full_regression_at_implementation_sha": "511dcbe16d307a54f0a5e21dd0d8fa4defe61dcc",
+    "compileall": "PASS",
+    "git_diff_check": "PASS",
+    "historical_queue_checksums": "PASS 7 unchanged"
   },
   "session_c_remaining_work": [
     "AI_RESEARCH_PLANNER_VERIFIED",
@@ -248,10 +275,9 @@
     "REAL_AI_PLAN_GENERATION_VERIFIED",
     "AI_GENERATED_REPAIR_VERIFIED",
     "OFFICIAL_KR_SOURCE_VERIFIED",
-    "ACTUAL_DISCONNECT_RECOVERY_VERIFIED",
     "LONG_RUNNING_RESEARCH_VERIFIED"
   ],
-  "session_c_next_action": "Integrate bounded model proposal transport and reviewed repair selection",
+  "session_c_next_action": "Review the project-specific paid model scope and official Korean vintage access. See NEXT_ACTION.md for local read-only commands.",
   "session_c_continuation_gates": {
     "STRICT_TIME_BUDGET_VERIFIED": "BLOCKED",
     "MODEL_UNAVAILABLE_HANDLING_VERIFIED": "BLOCKED",
@@ -648,7 +674,7 @@
     "running_worker": null,
     "next_action": "Implement a separately authorized API retry task with a new request identity and bounded budget; preserve blocked original attempt and source hashes"
   },
-  "current_phase": "P1_MODEL_INTEGRATION",
+  "current_phase": "FINAL_VERIFIED_AWAITING_MODEL_AND_SOURCE_APPROVALS",
   "baseline_tests": {
     "universal_agent": 194,
     "regime190": 55
@@ -765,11 +791,111 @@
         "legacy_queues_validated": 7,
         "running_workers": 0,
         "private_evidence": "/home/kegor2/market-morning-reports-session-c-intelligence-e2e/.universal_private/intelligence_audit/p0.json"
+      },
+      {
+        "phase": "P1",
+        "implementation_sha": "9436b6897ddf7d7bf45f19ae9bc04e65b171cb80",
+        "completed": "Design to validated queue; proposal and repair preflight",
+        "blocked": "Real proposal and provider billing",
+        "private_evidence": "/home/kegor2/market-morning-reports-session-c-intelligence-e2e/.universal_private/plan_a"
+      },
+      {
+        "phase": "P2",
+        "implementation_sha": "118be81288754bfbf6a24e4378df5e68b232be9f",
+        "completed": "Out-of-window detection, reviewed replacement, independent output checks and rollback",
+        "blocked": "Real AI generation of a replacement",
+        "private_evidence": "/home/kegor2/market-morning-reports-session-c-intelligence-e2e/.universal_private/review_wait"
+      },
+      {
+        "phase": "P3",
+        "implementation_sha": "f449fc5905fe680d8f192e7a0908b203f0f705ba",
+        "completed": "Three read-only relation inventories, official source conditions and typed requirements",
+        "blocked": "Licensed official long history and row vintages",
+        "private_evidence": "/home/kegor2/market-morning-reports-session-c-intelligence-e2e/.universal_private/intelligence_audit/db.json"
+      },
+      {
+        "phase": "P4",
+        "implementation_sha": "f9729d698cf9448c99aad1ef056abf0b6057e378",
+        "completed": "Registered US evaluation, Korean crash and regime follow-ups, unsupported goal",
+        "blocked": "PIT-qualified independent prediction",
+        "private_evidence": "/home/kegor2/market-morning-reports-session-c-intelligence-e2e/.universal_private/kr_forward"
+      },
+      {
+        "phase": "P5",
+        "implementation_sha": "118be81288754bfbf6a24e4378df5e68b232be9f",
+        "completed": "Real loopback SSH disconnect and supervisor death, same goal and validated receipt resumed",
+        "blocked": "Multi-hour unattended and physical reboot recovery",
+        "private_evidence": "/home/kegor2/market-morning-reports-session-c-intelligence-e2e/.universal_private/ssh_rule_recovery"
+      },
+      {
+        "phase": "FINAL",
+        "verified_code_sha": "511dcbe16d307a54f0a5e21dd0d8fa4defe61dcc",
+        "completed": "Full Universal Agent and Regime190 regressions, compileall, diff check, code hash inventory, prior queue and audit integrity checks",
+        "private_evidence": "/home/kegor2/market-morning-reports-session-c-intelligence-e2e/.universal_private/intelligence_audit",
+        "next_exact_command": "cd /home/kegor2/market-morning-reports-session-c-intelligence-e2e && PYTHONPATH=market-history/research /home/kegor2/stock_env/bin/python -m universal_agent.research_runtime status --queue-dir .universal_private/review_wait",
+        "pending": "Explicit model project/permit, Korean source/PIT, prospective holdout and multihour runtime",
+        "running_research_workers": 0
       }
     ],
     "required_approvals": [
       "Paid model project, model, disclosure scope, expiry and residual billing risk",
       "Official Korean source service access and terms"
-    ]
+    ],
+    "final_implementation_sha": "511dcbe16d307a54f0a5e21dd0d8fa4defe61dcc",
+    "model_requests": 0,
+    "model_spend_usd": 0,
+    "live_market_api_requests": {
+      "NYFED_REFERENCE_RATES": 1,
+      "US_TREASURY": 0,
+      "Korean_providers": 0
+    },
+    "database_access": "Schema metadata and one indexed-range KIS extract, read only",
+    "approval_status": "NO_PAID_CALL_APPROVAL",
+    "next_exact_command": "cd /home/kegor2/market-morning-reports-session-c-intelligence-e2e && PYTHONPATH=market-history/research /home/kegor2/stock_env/bin/python -m universal_agent.research_runtime status --queue-dir .universal_private/review_wait",
+    "evidence_files": {
+      "holdout_sep/state.json": "6c54acd414323e58dc585fc231f32d62cc137ba71c04e613b5a48f251243604c",
+      "kr_forward/state.json": "8003ef5b01aee19ee55ac74e019f84d21b9f131325f086acd249537fa63ebc6b",
+      "ssh_rule_recovery/state.json": "e1859bc400958ade96079ac2b53ed3497fc5ad2000f9b4a788e9d9b297c05ff3",
+      "review_wait/state.json": "f9930ea145830b9e76bd916b44907b67e22fbd20447c2aaf4a267c8cea75f7f9",
+      "intelligence_audit/p0.json": "551926c3939019cdd1a5b521019e33cd88cb0b127e8dbd1c973a35df242b67c6",
+      "intelligence_audit/db.json": "264836e6870286718acda198b0b110c0fdcb340be74fe0697ac337f3418316f8",
+      "intelligence_audit/wait_trial.log": "68fcaceb6396e21cf1e0c6a43b25532f6e6ad166a0fa2a7e2d7a2d5e5c146ee2",
+      "intelligence_audit/ssh_trial.log": "690f2fef309d3342e509a5646cdab67a562676ced57af7f7c2ff2d24f694fa19",
+      "intelligence_audit/verify_scores.log": "c7fd7b5b2195a3368aac00d4f24eb38754db79c6a0287c444a62a700489fb0b6",
+      "kr_forward_sources/kis_closes.json": "2046403c657f82661aff7047a3aee9be4375dac76a6743489186e5c0d27893bd",
+      "holdout_sep/holdout_result.json": "bc133b7f4ab459e98438e49394635b6f4bf3f79f22999679047e95a2e44e430d"
+    },
+    "implementation_date_kst": "2026-11-24",
+    "development_resume_date_kst": "2026-12-02",
+    "development_resume": "Recovered local 511dcbe, six draft report updates, original seven queue hashes, and remote branch at f9729d6. No prior terminal goal was resubmitted.",
+    "gate_details": {
+      "ROLLBACK_FAULT_MATRIX_8_OF_8_VERIFIED": "R1–R8 matched private audit digests and empty violation lists. General autonomous rollback remains unverified.",
+      "WHOLE_GOAL_DEADLINE_VERIFIED": "T1–T8 plus full-program and late-restart trials, zero post-deadline starts. Two-second SIGTERM grace plus measured scheduler tolerance. Reboot requires review.",
+      "MODEL_ADAPTER_VERIFIED": "Wire contract, policy, mock output and persistent queue verified locally. No authenticated live response.",
+      "MODEL_COST_CONTROL_VERIFIED": "One request, scope-bound bytes, output tokens, wall time, concurrency and uncertainty ledger. Absolute billed USD cap and actual project settings unverified.",
+      "AI_PLAN_TO_DAG_VERIFIED": "Simulated proposals compiled and queued by the host, including missing capability refusal.",
+      "NON_FIXTURE_REPAIR_VERIFIED": "Real copied Korean analysis, preserved annotation, independently checked outputs; accepted rule and manual replacements.",
+      "ACTUAL_DISCONNECT_RECOVERY_VERIFIED": "Two authenticated same-host SSH connections with killed client and killed detached supervisor. No host boot test.",
+      "LONG_RUNNING_RESEARCH_VERIFIED": "169.34s total controlled review wait and recovery, multihour unattended execution unverified.",
+      "REAL_RESEARCH_E2E_VERIFIED": "Reviewed US/Korean exploratory analyses completed. General autonomous research from new goals and PIT-qualified conclusions remain blocked.",
+      "INDEPENDENT_HOLDOUT_VERIFIED": "Unseen US temporal evaluation and registered retrospective Korean follow-up. No verified real-time PIT or untouched prospective Korean holdout.",
+      "GENERAL_SOURCE_DISCOVERY_VERIFIED": "Requirement capture, bounded approved database inspection and reviewed product metadata. Automatic onboarding and access for arbitrary products unverified."
+    },
+    "final_regression": {
+      "universal_agent": {
+        "count": 220,
+        "seconds": 304.646,
+        "status": "PASS",
+        "log": ".universal_private/intelligence_audit/universal_agent_511dcbe.log",
+        "sha256": "6bc19be0c2c7f669cf6c5b522d71d3b12417b4486464078aa6dd51b7598d8ef4"
+      },
+      "regime190": {
+        "count": 55,
+        "seconds": 35.85,
+        "status": "PASS",
+        "log": ".universal_private/intelligence_audit/regime190_511dcbe.log",
+        "sha256": "0fa544b7a4c0e7c580e5d6cd5d41512768d114cfa1bcae5b4091d45b02a44946"
+      }
+    }
   }
 }
