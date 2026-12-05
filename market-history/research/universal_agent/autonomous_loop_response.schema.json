@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["role", "decision", "diagnosis", "target_file", "replacement_source", "review"],
+  "properties": {
+    "role": {"type": "string", "enum": ["IMPLEMENT", "REVISE", "REVIEW"]},
+    "decision": {"type": "string", "enum": ["PATCH", "APPROVE", "REVISE", "BLOCK"]},
+    "diagnosis": {"type": "string", "minLength": 20, "maxLength": 1200},
+    "target_file": {"type": "string", "const": "market-history/research/universal_agent/autonomous_loop_fixture.py"},
+    "replacement_source": {"type": "string", "maxLength": 5000},
+    "review": {"type": "string", "minLength": 20, "maxLength": 1200}
+  }
+}

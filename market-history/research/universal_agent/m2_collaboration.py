@@ -73,7 +73,8 @@ def _m2_schema_probe() -> dict:
                     "Probability and alert metrics answer different questions."]}}
 
 
-def preflight_response_schema(path: Path = SCHEMA) -> dict:
+def preflight_response_schema(path: Path = SCHEMA, *, valid_probe: dict | None = None,
+                              invalid_probe: dict | None = None) -> dict:
     """Offline-check the reviewed M2 schema against the provider's strict subset."""
     if path.is_symlink() or not path.is_file():
         raise ValueError("M2 response schema must be a regular file")
@@ -155,10 +156,11 @@ def preflight_response_schema(path: Path = SCHEMA) -> dict:
     if counts["schema_string_chars"] > 120_000:
         raise ValueError("M2 response schema exceeds provider string limit")
     validator = Draft202012Validator(schema)
-    probe = _m2_schema_probe()
+    probe = valid_probe if valid_probe is not None else _m2_schema_probe()
     validator.validate(probe)
-    rejected = copy.deepcopy(probe)
-    rejected["proposal"]["primary_metric"] = "UNAPPROVED_METRIC"
+    rejected = (invalid_probe if invalid_probe is not None else copy.deepcopy(probe))
+    if invalid_probe is None:
+        rejected["proposal"]["primary_metric"] = "UNAPPROVED_METRIC"
     try:
         validator.validate(rejected)
     except ValidationError:
