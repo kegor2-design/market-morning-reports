@@ -59,6 +59,23 @@ class M1CoordinatorTests(unittest.TestCase):
                 "validation_start": "2018-01-01", "validation_end": "2022-12-31",
                 "minimum_brier_improvement": 0.0}}
 
+    def enable_repair(self, contract):
+        contract["repair_policy"] = {
+            "enabled": True, "max_model_calls": 2,
+            "allowed_files": [
+                "market-history/research/universal_agent/autonomous_loop_fixture.py"]}
+        return contract
+
+    @staticmethod
+    def verified_repair(_state_dir, *, job_id, max_calls, parent_context):
+        target = m1.REPO_ROOT / parent_context["allowed_files"][0]
+        return {"job_id": job_id, "status": "COMPLETE",
+                "final_outcome": "AUTONOMOUS_LOOP_VERIFIED",
+                "parent_context": parent_context, "model_calls_reserved": max_calls,
+                "actual_codex_calls": 0, "final_test": {"passed": True},
+                "final_target_sha256": m1.sha256(target), "report": None,
+                "report_sha256": None}
+
     def save(self, value):
         self.contract_path.write_text(json.dumps(value))
 
@@ -176,6 +193,104 @@ class M1CoordinatorTests(unittest.TestCase):
                                                 "TIMEOUT", "ENVIRONMENT_ERROR"})
         self.assertTrue(all(item["max_attempts"] <= 2 for item in m1.ERROR_POLICY.values()))
         self.assertFalse(m1.ERROR_POLICY["DATA_MISSING"]["retryable"])
+
+    def test_code_error_creates_child_and_resumes_parent_once(self):
+        self.save(self.enable_repair(self.contract()))
+        original = m1.calculate
+        invocations = 0
+
+        def fail_once(contract, rows):
+            nonlocal invocations
+            invocations += 1
+            if invocations == 1:
+                raise ValueError("reviewed repair fixture failure")
+            return original(contract, rows)
+
+        with mock.patch.object(m1, "calculate", side_effect=fail_once):
+            result = m1.run(self.contract_path, self.state,
+                            repair_runner=self.verified_repair)
+        self.assertEqual(result["status"], "COMPLETED")
+        self.assertEqual(len(result["repair_jobs"]), 1)
+        repair = next(iter(result["repair_jobs"].values()))
+        self.assertEqual(repair["parent_research_job_id"], "m1_test_job")
+        self.assertEqual(repair["snapshot"]["stage"], "RESEARCH")
+        self.assertEqual(repair["snapshot"]["contract_sha256"],
+                         result["contract_sha256"])
+        self.assertEqual(repair["snapshot"]["data_fingerprint"], m1.sha256(self.data))
+        self.assertTrue(repair["resume_verified"])
+        self.assertEqual(result["repair_model_calls_reserved"], 2)
+        self.assertEqual(sum(event["to"] == "REPAIR_PENDING"
+                             for event in result["events"]), 1)
+        before = (self.state / "state.json").read_bytes()
+        again = m1.run(self.contract_path, self.state,
+                       repair_runner=lambda *_args, **_kwargs: self.fail("duplicate repair"))
+        self.assertEqual(again["status"], "COMPLETED")
+        self.assertEqual((self.state / "state.json").read_bytes(), before)
+
+    def test_identical_failure_is_not_repaired_twice(self):
+        self.save(self.enable_repair(self.contract()))
+        calls = []
+
+        def runner(*args, **kwargs):
+            calls.append(kwargs["job_id"])
+            return self.verified_repair(*args, **kwargs)
+
+        with mock.patch.object(m1, "calculate",
+                               side_effect=ValueError("persistent fixture failure")):
+            result = m1.run(self.contract_path, self.state, repair_runner=runner)
+        self.assertEqual(result["status"], "FAILED")
+        self.assertEqual(len(calls), 1)
+        self.assertIn("did not resolve", result["last_error"]["reason"])
+
+    def test_data_failure_never_enters_code_repair(self):
+        contract = self.enable_repair(self.contract())
+        contract["input_data"]["sha256"] = "0" * 64
+        self.save(contract)
+        result = m1.run(self.contract_path, self.state,
+                        repair_runner=lambda *_args, **_kwargs: self.fail("must not repair data"))
+        self.assertEqual(result["status"], "BLOCKED_DATA")
+        self.assertEqual(result["repair_jobs"], {})
+
+    def test_repair_resume_blocks_on_data_fingerprint_change(self):
+        self.save(self.enable_repair(self.contract()))
+
+        def mutate_data(*args, **kwargs):
+            result = self.verified_repair(*args, **kwargs)
+            with self.data.open("a") as stream:
+                stream.write("2099-01-01,1\n")
+            return result
+
+        with mock.patch.object(m1, "calculate", side_effect=ValueError("fixture failure")):
+            result = m1.run(self.contract_path, self.state, repair_runner=mutate_data)
+        self.assertEqual(result["status"], "FAILED")
+        self.assertFalse(next(iter(result["repair_jobs"].values()))["resume_verified"])
+
+    def test_enabled_repair_requires_exact_two_call_budget(self):
+        contract = self.enable_repair(self.contract())
+        contract["repair_policy"]["max_model_calls"] = 1
+        self.save(contract)
+        with self.assertRaisesRegex(ValueError, "two-call"):
+            m1.run(self.contract_path, self.state)
+
+    def test_failed_and_unverified_children_do_not_resume_parent(self):
+        for child_status, expected in (("FAILED", "FAILED"),
+                                       ("UNVERIFIED", "BLOCKED_REPAIR")):
+            with self.subTest(child_status=child_status):
+                state_dir = self.root / ("state_" + child_status.lower())
+                self.save(self.enable_repair(self.contract()))
+
+                def runner(_state_dir, *, job_id, max_calls, parent_context):
+                    return {"job_id": job_id, "status": child_status,
+                            "final_outcome": "FAILED", "parent_context": parent_context,
+                            "model_calls_reserved": 1, "actual_codex_calls": 1,
+                            "final_test": {"passed": False}}
+
+                with mock.patch.object(
+                        m1, "calculate", side_effect=ValueError("fixture failure")):
+                    result = m1.run(self.contract_path, state_dir, repair_runner=runner)
+                self.assertEqual(result["status"], expected)
+                self.assertFalse(next(iter(
+                    result["repair_jobs"].values()))["resume_verified"])
 
 
 if __name__ == "__main__":

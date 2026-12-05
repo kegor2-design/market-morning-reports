@@ -27,7 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 STAGES = ("CREATED", "PLANNING", "DATA_CHECK", "RESEARCH", "VALIDATION", "REPORT",
           "COMPLETED")
 TERMINAL = {"COMPLETED", "BLOCKED_DATA", "BLOCKED_PERMISSION", "FAILED",
-            "BUDGET_EXHAUSTED"}
+            "BUDGET_EXHAUSTED", "BLOCKED_REPAIR"}
 ERROR_POLICY = {
     "DATA_MISSING": {"retryable": False, "max_attempts": 1, "status": "BLOCKED_DATA"},
     "CODE_ERROR": {"retryable": True, "max_attempts": 2, "status": "FAILED"},
@@ -63,6 +63,11 @@ def load_contract(path: Path) -> tuple[dict, str]:
         raise ValueError("Input path is outside the reviewed read scope")
     if contract["budgets"]["max_model_calls"] == 0 and contract["planner_mode"] == "codex":
         raise ValueError("Codex planning requires a positive model-call budget")
+    repair = contract.get("repair_policy", {})
+    if repair.get("enabled") and (repair.get("max_model_calls") != 2 or
+            repair.get("allowed_files") != [
+                "market-history/research/universal_agent/autonomous_loop_fixture.py"]):
+        raise ValueError("Enabled repair requires the reviewed two-call fixture boundary")
     evidence_path = contract["input_data"].get("evidence_path")
     if evidence_path:
         evidence = Path(evidence_path)
@@ -88,6 +93,7 @@ def _new_state(contract: dict, digest: str) -> dict:
         "schema_version": 1, "job_id": contract["job_id"], "contract_sha256": digest,
         "status": "CREATED", "stage_attempts": {}, "events": [], "evidence": {},
         "model_calls": 0, "retry_count": 0, "started_at_utc": now(),
+        "repair_jobs": {}, "repair_model_calls_reserved": 0,
         "deadline_epoch": time.time() + contract["budgets"]["max_seconds"],
         "final_outcome": None, "user_interventions": 0,
         "coordinator_sha256": sha256(Path(__file__)),
@@ -331,7 +337,133 @@ def _fail(state: dict, category: str, message: str, max_retries: int) -> None:
         _transition(state, policy["status"], message)
 
 
-def run(contract_path: Path, state_dir: Path, *, max_steps: int = 20) -> dict:
+def _repair_checkpoint(state: dict, contract: dict, digest: str, stage: str,
+                       category: str, message: str) -> dict:
+    """Seal only the parent facts needed to decide whether a resume is safe."""
+    from .autonomous_problem_loop import TARGET_REL, _test_command
+    actual_input = sha256(Path(contract["input_data"]["path"]))
+    snapshot = {
+        "parent_research_job_id": state["job_id"],
+        "research_objective": contract["objective"],
+        "contract_sha256": digest,
+        "stage": stage,
+        "stage_attempt": state["stage_attempts"].get(stage, 0),
+        "data_fingerprint": actual_input,
+        "git_head": state["git_head"],
+        "coordinator_sha256": state["coordinator_sha256"],
+        "failure": {"category": category, "message": message},
+        "reproduction_command": _test_command(),
+        "allowed_files": [TARGET_REL],
+    }
+    return {"snapshot": snapshot,
+            "checkpoint_sha256": hashlib.sha256(canonical(snapshot)).hexdigest()}
+
+
+def _attempt_repair(contract_path: Path, state_dir: Path, state_path: Path,
+                    state: dict, contract: dict, digest: str, stage: str,
+                    category: str, message: str, repair_runner=None) -> bool:
+    """Run the existing bounded repair loop and validate the parent resume gate."""
+    policy = contract.get("repair_policy") or {}
+    if not policy.get("enabled"):
+        return False
+    checkpoint = _repair_checkpoint(state, contract, digest, stage, category, message)
+    failure_fingerprint = hashlib.sha256(canonical({
+        "contract_sha256": digest, "stage": stage, "category": category,
+        "message": message, "data_fingerprint": checkpoint["snapshot"]["data_fingerprint"],
+    })).hexdigest()
+    jobs = state.setdefault("repair_jobs", {})
+    if jobs and failure_fingerprint not in jobs:
+        state["status"] = "BLOCKED_REPAIR"
+        state["final_outcome"] = "BLOCKED_ACTION_REQUIRED"
+        state["last_error"] = {"category": category, "message": message,
+                               "reason": "A distinct second repair exceeds the parent budget"}
+        return False
+    child_id = f"{state['job_id']}_repair_{failure_fingerprint[:12]}"
+    resume_conditions = {
+        "contract_sha256": digest,
+        "data_fingerprint": checkpoint["snapshot"]["data_fingerprint"],
+        "git_head": state["git_head"],
+        "coordinator_sha256": state["coordinator_sha256"],
+        "checkpoint_sha256": checkpoint["checkpoint_sha256"],
+        "repair_status": "COMPLETE", "final_test_passed": True,
+    }
+    if failure_fingerprint in jobs:
+        prior = jobs[failure_fingerprint]
+        if prior.get("resume_verified"):
+            state["status"] = "FAILED"
+            state["final_outcome"] = "FAILED"
+            state["last_error"] = {"category": category, "message": message,
+                "reason": "Verified repair did not resolve the identical parent failure"}
+        return False
+    record = {
+        "repair_job_id": child_id,
+        "parent_research_job_id": state["job_id"],
+        "failure_fingerprint": failure_fingerprint,
+        **checkpoint,
+        "resume_conditions": resume_conditions,
+        "status": "RESERVED", "created_at_utc": now(),
+    }
+    jobs[failure_fingerprint] = record
+    state["active_repair_job_id"] = child_id
+    state["events"].append({"at_utc": now(), "from": stage, "to": "REPAIR_PENDING",
+                            "detail": "Repair child checkpoint reserved"})
+    write_state(state_path, state)
+    from . import autonomous_problem_loop as repair_loop
+    runner = repair_runner or repair_loop.run
+    try:
+        child_state = runner(
+            state_dir / "repairs" / child_id, job_id=child_id,
+            max_calls=policy["max_model_calls"], parent_context=checkpoint["snapshot"])
+    except Exception as exc:
+        record.update(status="UNVERIFIED", error_type=type(exc).__name__)
+        state["status"] = "BLOCKED_REPAIR"
+        state["final_outcome"] = "BLOCKED_ACTION_REQUIRED"
+        state["last_error"] = {"category": category, "message": message,
+                               "reason": "Repair execution ended uncertain"}
+        return False
+    record.update(status=child_state.get("status"),
+                  final_outcome=child_state.get("final_outcome"),
+                  model_calls_reserved=child_state.get("model_calls_reserved", 0),
+                  actual_codex_calls=child_state.get("actual_codex_calls", 0),
+                  child_report=child_state.get("report"),
+                  child_report_sha256=child_state.get("report_sha256"))
+    state["repair_model_calls_reserved"] = sum(
+        item.get("model_calls_reserved", 0) for item in jobs.values())
+    valid = (child_state.get("status") == "COMPLETE" and
+             child_state.get("final_outcome") == "AUTONOMOUS_LOOP_VERIFIED" and
+             child_state.get("job_id") == child_id and
+             child_state.get("parent_context") == checkpoint["snapshot"] and
+             child_state.get("model_calls_reserved", 3) <= policy["max_model_calls"] and
+             child_state.get("final_test", {}).get("passed") is True and
+             hashlib.sha256(canonical(checkpoint["snapshot"])).hexdigest() ==
+                checkpoint["checkpoint_sha256"] and
+             hashlib.sha256(contract_path.read_bytes()).hexdigest() == digest and
+             sha256(Path(contract["input_data"]["path"])) ==
+                resume_conditions["data_fingerprint"] and
+             sha256(Path(__file__)) == resume_conditions["coordinator_sha256"] and
+             subprocess.check_output(
+                 ["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"], text=True).strip() ==
+                resume_conditions["git_head"] and
+             child_state.get("final_target_sha256") ==
+                sha256(REPO_ROOT / policy["allowed_files"][0]))
+    record["resume_verified"] = valid
+    record["resume_verified_at_utc"] = now()
+    if not valid:
+        state["status"] = ("BLOCKED_REPAIR" if child_state.get("status") in
+                           {"BLOCKED", "UNVERIFIED"} else "FAILED")
+        state["final_outcome"] = ("BLOCKED_ACTION_REQUIRED"
+            if state["status"] == "BLOCKED_REPAIR" else "FAILED")
+        state["last_error"] = {"category": category, "message": message,
+                               "reason": "Repair or parent resume gate was not verified"}
+        return False
+    state["events"].append({"at_utc": now(), "from": "REPAIR_PENDING", "to": stage,
+                            "detail": "Repair verified; parent checkpoint resumed"})
+    state["retry_count"] += 1
+    return True
+
+
+def run(contract_path: Path, state_dir: Path, *, max_steps: int = 20,
+        repair_runner=None) -> dict:
     contract, digest = load_contract(contract_path)
     if not 1 <= max_steps <= 20:
         raise ValueError("Step budget outside M1 limits")
@@ -412,6 +544,11 @@ def run(contract_path: Path, state_dir: Path, *, max_steps: int = 20) -> dict:
                               "pit": state["evidence"]["pit"], "result": state["research_result"],
                               "validation": state["evidence"]["VALIDATION"],
                               "model_calls": state["model_calls"],
+                              "repair_model_calls_reserved":
+                                  state["repair_model_calls_reserved"],
+                              "repair_jobs": state["repair_jobs"],
+                              "git_head": state["git_head"],
+                              "coordinator_sha256": state["coordinator_sha256"],
                               "codex_review": state["evidence"].get("CREATED"),
                               "limitations": (["Historical first-availability and revision vintages "
                                   "are unverified; this is not PIT-validated strategy performance."]
@@ -426,11 +563,19 @@ def run(contract_path: Path, state_dir: Path, *, max_steps: int = 20) -> dict:
             except (FileNotFoundError, DataProblem) as exc:
                 _fail(state, "DATA_MISSING", str(exc), contract["budgets"]["max_retries"])
             except AssertionError as exc:
-                _fail(state, "TEST_ERROR", str(exc), contract["budgets"]["max_retries"])
+                repaired = _attempt_repair(
+                    contract_path, state_dir, state_path, state, contract, digest,
+                    stage, "TEST_ERROR", str(exc), repair_runner)
+                if not repaired and state["status"] not in TERMINAL:
+                    _fail(state, "TEST_ERROR", str(exc), contract["budgets"]["max_retries"])
             except PlanRevisionNeeded as exc:
                 _fail(state, "CODE_ERROR", str(exc), 0)
             except (ValueError, ArithmeticError, csv.Error) as exc:
-                _fail(state, "CODE_ERROR", str(exc), contract["budgets"]["max_retries"])
+                repaired = _attempt_repair(
+                    contract_path, state_dir, state_path, state, contract, digest,
+                    stage, "CODE_ERROR", str(exc), repair_runner)
+                if not repaired and state["status"] not in TERMINAL:
+                    _fail(state, "CODE_ERROR", str(exc), contract["budgets"]["max_retries"])
             except (OSError, RuntimeError) as exc:
                 _fail(state, "ENVIRONMENT_ERROR", str(exc),
                       contract["budgets"]["max_retries"])

@@ -97,6 +97,39 @@ class AutonomousProblemLoopTests(unittest.TestCase):
         self.assertEqual(result["status"], "FAILED")
         self.assertEqual(result["model_calls_reserved"], 0)
 
+    def test_parent_binding_and_two_call_budget_are_checkpointed(self):
+        fixed = ("def normalize_allocations(weights):\n"
+                 "    values = list(weights)\n"
+                 "    if not values or any(isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0 for v in values):\n"
+                 "        raise ValueError('weights must be positive numbers')\n"
+                 "    return [v / sum(values) for v in values]\n")
+        parent = {"parent_research_job_id": "parent", "checkpoint_sha256": "a" * 64}
+
+        def caller(_state, number, role, _prompt):
+            response = (self.response(role, "PATCH", fixed) if role == "IMPLEMENT"
+                        else self.response(role, "APPROVE"))
+            return {"status": "VERIFIED", "actual_new_call": False,
+                    "response": response, "request": {"exit_code": 0}}
+
+        fail = {"passed": False, "exit_code": 1, "stdout": "", "stderr": "failure"}
+        passed = {"passed": True, "exit_code": 0, "stdout": "OK", "stderr": ""}
+        original = (loop.REPO_ROOT / loop.TARGET_REL).read_text()
+        try:
+            with patch.object(loop, "run_independent_test", side_effect=[fail, passed, passed]):
+                result = loop.run(self.state, model_caller=caller,
+                                  job_id="parent_repair_123", max_calls=2,
+                                  parent_context=parent)
+            self.assertEqual(result["status"], "COMPLETE")
+            self.assertEqual(result["job_id"], "parent_repair_123")
+            self.assertEqual(result["parent_context"], parent)
+            self.assertEqual(result["model_call_budget"], 2)
+            self.assertEqual(result["remaining_model_calls"], 0)
+            with self.assertRaisesRegex(RuntimeError, "binding changed"):
+                loop.run(self.state, model_caller=caller,
+                         job_id="different", max_calls=2, parent_context=parent)
+        finally:
+            (loop.REPO_ROOT / loop.TARGET_REL).write_text(original)
+
 
 if __name__ == "__main__":
     unittest.main()

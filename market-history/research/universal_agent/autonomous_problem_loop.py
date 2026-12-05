@@ -132,7 +132,8 @@ def _prompt(role: str, source: str, test_source: str, evidence: dict,
 
 
 def _call(state_dir: Path, number: int, role: str, prompt: str,
-          *, timeout: int = 90) -> dict:
+          *, timeout: int = 90, job_id: str = JOB_ID,
+          max_calls: int = MAX_CALLS) -> dict:
     preflight_response_schema(SCHEMA)
     call_dir = state_dir / "codex" / f"call_{number}"
     call_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -151,10 +152,10 @@ def _call(state_dir: Path, number: int, role: str, prompt: str,
         validate(value, json.loads(SCHEMA.read_text()))
         return {"status": "VERIFIED", "actual_new_call": False,
                 "response": value, "request": request}
-    request = {"schema_version": 1, "job_id": JOB_ID, "call_number": number,
+    request = {"schema_version": 1, "job_id": job_id, "call_number": number,
                "role": role, "status": "RUNNING", "input_sha256": input_sha,
                "schema_sha256": schema_sha, "started_at_utc": now(),
-               "call_budget_max": MAX_CALLS, "call_budget_reserved": number,
+               "call_budget_max": max_calls, "call_budget_reserved": number,
                "cost_budget": "EXISTING_CODEX_CLI_SUBSCRIPTION_NO_NEW_PAID_API"}
     if not _try_reserve_request(request_path, request):
         return {"status": "UNVERIFIED", "actual_new_call": False,
@@ -257,34 +258,46 @@ def _apply_candidate(source: str) -> dict:
                 fromfile=TARGET_REL + ".before", tofile=TARGET_REL + ".after"))}
 
 
-def _new_state() -> dict:
-    return {"schema_version": 1, "job_id": JOB_ID, "status": "START",
+def _new_state(*, job_id: str = JOB_ID, max_calls: int = MAX_CALLS,
+               parent_context: dict | None = None) -> dict:
+    return {"schema_version": 1, "job_id": job_id, "status": "START",
             "base_git_sha": subprocess.check_output(
                 ["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"], text=True).strip(),
             "coordinator_sha256": sha256(Path(__file__)), "target": TARGET_REL,
             "immutable_test": TEST_REL, "test_id": TEST_ID, "events": [], "calls": [],
             "model_calls_reserved": 0, "actual_codex_calls": 0,
-            "remaining_model_calls": MAX_CALLS, "user_interventions": 0,
+            "remaining_model_calls": max_calls, "model_call_budget": max_calls,
+            "parent_context": parent_context, "user_interventions": 0,
             "started_at_utc": now()}
 
 
-def run(state_dir: Path, *, model_caller=None, max_steps: int = 30) -> dict:
+def run(state_dir: Path, *, model_caller=None, max_steps: int = 30,
+        job_id: str = JOB_ID, max_calls: int = MAX_CALLS,
+        parent_context: dict | None = None) -> dict:
     if not 1 <= max_steps <= 30:
         raise ValueError("Step budget outside bounds")
+    if not 0 <= max_calls <= MAX_CALLS:
+        raise ValueError("Repair model-call budget outside bounds")
     state_dir = state_dir.resolve()
     real_mode = model_caller is None
     if real_mode and (not state_dir.is_relative_to(PRIVATE_ROOT) or state_dir == PRIVATE_ROOT):
         raise ValueError("Real state must be under the private root")
-    caller = model_caller or _call
+    caller = model_caller or (lambda directory, number, role, prompt: _call(
+        directory, number, role, prompt, job_id=job_id, max_calls=max_calls))
     with locked_state(state_dir) as state_path:
         if state_path.exists():
             state = json.loads(state_path.read_text())
+            if (state.get("job_id") != job_id or
+                    state.get("model_call_budget", MAX_CALLS) != max_calls or
+                    state.get("parent_context") != parent_context):
+                raise RuntimeError("Repair job binding changed after checkpoint creation")
             if state["coordinator_sha256"] != sha256(Path(__file__)):
                 raise RuntimeError("Coordinator changed after checkpoint creation")
             if state["status"] in TERMINAL:
                 return state
         else:
-            state = _new_state()
+            state = _new_state(job_id=job_id, max_calls=max_calls,
+                               parent_context=parent_context)
             write_state(state_path, state)
         steps = 0
         while state["status"] not in TERMINAL and steps < max_steps:
@@ -412,14 +425,15 @@ def run(state_dir: Path, *, model_caller=None, max_steps: int = 30) -> dict:
             write_state(state_path, state)
             steps += 1
         if state["status"] in TERMINAL and "report" not in state:
+            state["final_target_sha256"] = sha256(REPO_ROOT / TARGET_REL)
             report = {key: state.get(key) for key in (
                 "schema_version", "job_id", "status", "final_outcome",
                 "collaboration_status", "base_git_sha", "coordinator_sha256", "target",
                 "immutable_test", "test_id", "initial_target_sha256", "initial_test",
                 "latest_change", "latest_test", "final_test", "preflight", "calls",
                 "model_calls_reserved", "actual_codex_calls", "remaining_model_calls",
-                "review", "events", "user_interventions")}
-            report["final_target_sha256"] = sha256(REPO_ROOT / TARGET_REL)
+                "review", "events", "user_interventions", "parent_context",
+                "model_call_budget", "final_target_sha256")}
             report["generated_at_utc"] = now()
             report_path = state_dir / "final_report.json"
             write_state(report_path, report)
@@ -433,12 +447,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Autonomous problem-solving loop V1")
     parser.add_argument("command", choices=("start", "resume", "status"))
     parser.add_argument("--state-dir", type=Path, required=True)
+    parser.add_argument("--job-id", default=JOB_ID)
+    parser.add_argument("--max-calls", type=int, default=MAX_CALLS)
     args = parser.parse_args()
     if args.command == "status":
         path = args.state_dir.resolve() / "state.json"
         state = json.loads(path.read_text()) if path.is_file() else {"status": "NOT_STARTED"}
     else:
-        state = run(args.state_dir)
+        state = run(args.state_dir, job_id=args.job_id, max_calls=args.max_calls)
     print(json.dumps({key: state.get(key) for key in (
         "job_id", "status", "final_outcome", "collaboration_status",
         "model_calls_reserved", "actual_codex_calls", "remaining_model_calls",

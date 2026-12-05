@@ -63,6 +63,18 @@
     "outputs": {"type": "array", "minItems": 1, "uniqueItems": true,
       "items": {"enum": ["state.json", "final_report.json", "blocked_report.json"]}},
     "planner_mode": {"enum": ["deterministic", "codex"]},
+    "repair_policy": {
+      "type": "object", "additionalProperties": false,
+      "required": ["enabled", "max_model_calls", "allowed_files"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "max_model_calls": {"type": "integer", "minimum": 0, "maximum": 2},
+        "allowed_files": {
+          "type": "array", "uniqueItems": true, "maxItems": 1,
+          "items": {"const": "market-history/research/universal_agent/autonomous_loop_fixture.py"}
+        }
+      }
+    },
     "research_class": {"enum": ["STRICT_PIT", "EXPLORATORY_NON_PIT"]},
     "codex_review_evidence": {
       "type": "object", "additionalProperties": false,
