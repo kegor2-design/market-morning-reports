@@ -35,6 +35,14 @@ def pit_gate(features: list[dict]) -> None:
             raise ValueError('BACKTEST_BLOCKED: corporate actions unverified')
         observed, published, available, decision = (_time(item[key]) for key in
                                                      ('observed_at', 'published_at', 'available_at', 'decision_at'))
+        try:
+            observation_date = datetime.strptime(item['observation_date'], '%Y-%m-%d').date()
+            if observation_date.isoformat() != item['observation_date']:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValueError('BACKTEST_BLOCKED: invalid observation date') from None
+        if observation_date > observed.date():
+            raise ValueError('BACKTEST_BLOCKED: look-ahead observation date')
         if not observed <= published <= available <= decision:
             raise ValueError('BACKTEST_BLOCKED: look-ahead timestamp')
 
