@@ -170,6 +170,9 @@ def _quantile(values: list[float], q: float) -> float:
 
 def calculate(contract: dict, rows: list[dict]) -> dict:
     spec = contract["experiment"]
+    if spec.get("kind") == "kospi_decline_alert_utility_v1":
+        from .kospi_alert_utility import calculate as calculate_alert_utility
+        return calculate_alert_utility(contract, rows)
     if spec.get("kind") == "kospi_decline_walk_forward_v1":
         from .kospi_decline_research import calculate as calculate_walk_forward
         return calculate_walk_forward(contract, rows)
@@ -274,6 +277,11 @@ def _independent_verify(contract: dict, rows: list[dict], result: dict) -> dict:
                 "assertion_semantics": "NOT_PROVEN_BY_EXECUTION; fixed contract reviewed separately"}
     if contract["experiment"].get("kind") == "kospi_decline_walk_forward_v1":
         from .kospi_decline_verifier import verify
+        independent = verify(contract, rows, result)
+        evidence["independent_arithmetic"] = independent
+        evidence["ok"] = evidence["ok"] and independent["ok"]
+    elif contract["experiment"].get("kind") == "kospi_decline_alert_utility_v1":
+        from .kospi_alert_utility_verifier import verify
         independent = verify(contract, rows, result)
         evidence["independent_arithmetic"] = independent
         evidence["ok"] = evidence["ok"] and independent["ok"]

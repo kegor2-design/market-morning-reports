@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "job_id": "kospi_decline_alert_utility_20261206",
+  "objective": "Evaluate whether the sealed 2013-2018 KOSPI decline scores provide practically useful risk ranking after accounting for overlapping labels, duplicate event windows, alert concentration, and time instability.",
+  "hypothesis": "The continuous unweighted logistic score may concentrate endpoint-defined five-session decline labels in its top 5% and 10%; if positive alerts are duplicated across overlapping labels, a fixed five-session cooldown may improve operational alert utility without using labels to choose alerts.",
+  "input_data": {
+    "path": "/home/kegor2/market-morning-reports-autonomous-repair-resume-e2e/market-history/research/daily-index-validation-20261021/naver_kospi_daily.csv",
+    "source": "NAVER_HASHED_LOCAL collected 2026-10-21; KRX historical vintage unavailable",
+    "sha256": "b243b958aae4ac360527f8d85e38c2696b8be4379bd77a0833ef977ec2595ae3",
+    "minimum_rows": 7000,
+    "evidence_path": "/home/kegor2/market-morning-reports-autonomous-repair-resume-e2e/market-history/research/universal_agent/m11_kospi_data_evidence.json",
+    "evidence_sha256": "8ab2382f39b1f222e791d1f67c8422903f08b5d186cf7d69c2073632686808da"
+  },
+  "pit": {
+    "status": "PIT_UNVERIFIED",
+    "evidence": "The source is one 2026 snapshot without observation-level first-publication timestamps or revision vintages.",
+    "feature_uses_through": "PRIOR_CLOSE",
+    "decision_lag_sessions": 1,
+    "required_action": "Provide licensed observation-level KRX or equivalent vintages and a genuinely unused future evaluation interval."
+  },
+  "research_period": {"start": "2010-01-04", "end": "2025-12-31"},
+  "criteria": {
+    "success": "The primary score exceeds the event-rate AUPRC baseline and the top-decile precision-minus-event-rate moving-block interval has a positive lower bound; operational cooldown results are reported separately.",
+    "failure": "A higher point event rate without dependence-aware uncertainty or stable time segments is not sufficient evidence of alert utility.",
+    "uncertainty": "The 2013-2018 predictions are reused exploratory evidence, not a new holdout; top-tail and cooldown analysis cannot promote PIT status."
+  },
+  "budgets": {"max_seconds": 600, "max_model_calls": 0, "max_retries": 1},
+  "permissions": {
+    "read_paths": [
+      "/home/kegor2/market-morning-reports-autonomous-repair-resume-e2e/market-history/research/daily-index-validation-20261021/naver_kospi_daily.csv",
+      "/home/kegor2/market-morning-reports-autonomous-repair-resume-e2e/market-history/research/universal_agent/m11_kospi_data_evidence.json",
+      "/home/kegor2/market-morning-reports-autonomous-repair-resume-e2e/.universal_private/kospi_decline_autonomous_research_20261206/final_report.json"
+    ],
+    "network": false,
+    "production_access": false
+  },
+  "outputs": ["state.json", "final_report.json", "blocked_report.json"],
+  "planner_mode": "deterministic",
+  "research_class": "EXPLORATORY_NON_PIT",
+  "experiment": {
+    "kind": "kospi_decline_alert_utility_v1",
+    "lookback_sessions": 20,
+    "horizon_sessions": 5,
+    "decline_threshold": -0.03,
+    "signal_quantile": 0.8,
+    "classification_cutoff": 0.5,
+    "train_end": "2012-12-31",
+    "validation_start": "2013-01-01",
+    "validation_end": "2018-12-31",
+    "minimum_brier_improvement": 0.0,
+    "validation_years": [2013, 2014, 2015, 2016, 2017, 2018],
+    "feature_windows": [5, 20, 60],
+    "feature_names": ["volatility_20", "return_5", "return_20", "drawdown_60", "downside_rms_20"],
+    "inner_min_train_years": 2,
+    "alert_budget_quantile": 0.9,
+    "bootstrap_block_sessions": 20,
+    "bootstrap_replicates": 1000,
+    "bootstrap_sensitivity_blocks": [5, 60],
+    "bootstrap_seed": 20261206,
+    "require_positive_uncertainty_bound": true,
+    "timing_spec": "Reuse only sealed 2013-2018 predictions whose features end at t-1 and whose label is close t through close t+5.",
+    "calendar_policy": "Use ordered observed provider sessions without imputation; calendar completeness remains unverified.",
+    "preprocessing_policy": "Do not refit or retune the parent model; rank sealed predictions only.",
+    "baseline_spec": "Compare with the observed exploratory event rate, its constant-probability Brier score, and the parent's fold-prior result.",
+    "probability_mapping": "Use logistic_unweighted as the predeclared continuous primary score and retain all parent model metrics for context.",
+    "bootstrap_spec": "Use deterministic paired moving-block resampling with 20-session blocks and 1000 replicates for top-tail precision minus overall event rate.",
+    "validation_endpoint_policy": "Preserve the parent's purged 2013-2018 folds and group positive origins no more than five sessions apart as one overlapping event cluster.",
+    "outcome_policy": "Support requires AUPRC above event rate and a positive lower bound for top-decile precision lift; cooldown is an operational follow-up, not predictive proof.",
+    "parent_report_path": "/home/kegor2/market-morning-reports-autonomous-repair-resume-e2e/.universal_private/kospi_decline_autonomous_research_20261206/final_report.json",
+    "parent_report_sha256": "a0d5a7e0d4ec5da3ba7068647d881701a584b404385c8f35cacca0b2c19948db",
+    "parent_contract_sha256": "e49a0d19d24875ed813a0b9f09d670b2f4417ac8946677e63262b34a4715e2f1",
+    "primary_score": "logistic_unweighted",
+    "utility_quantiles": [0.05, 0.1],
+    "cooldown_sessions": 5,
+    "duplicate_fraction_trigger": 0.2
+  }
+}

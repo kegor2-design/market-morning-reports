@@ -92,7 +92,7 @@
         "signal_quantile", "classification_cutoff", "train_end", "validation_start",
         "validation_end", "minimum_brier_improvement"],
       "properties": {
-        "kind": {"enum": ["kospi_decline_walk_forward_v1"]},
+        "kind": {"enum": ["kospi_decline_walk_forward_v1", "kospi_decline_alert_utility_v1"]},
         "lookback_sessions": {"type": "integer", "minimum": 5, "maximum": 60},
         "horizon_sessions": {"type": "integer", "minimum": 1, "maximum": 20},
         "decline_threshold": {"type": "number", "minimum": -0.2, "maximum": -0.005},
@@ -124,6 +124,14 @@
         ,"inner_min_train_years": {"type": "integer", "minimum": 1, "maximum": 5}
         ,"alert_budget_quantile": {"type": "number", "minimum": 0.5, "maximum": 0.99}
         ,"bootstrap_seed": {"type": "integer", "minimum": 0}
+        ,"parent_report_path": {"type": "string", "minLength": 1}
+        ,"parent_report_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+        ,"parent_contract_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+        ,"primary_score": {"enum": ["logistic_unweighted"]}
+        ,"utility_quantiles": {"type": "array", "minItems": 2, "maxItems": 2,
+          "items": {"type": "number", "minimum": 0.01, "maximum": 0.25}}
+        ,"cooldown_sessions": {"type": "integer", "minimum": 1, "maximum": 20}
+        ,"duplicate_fraction_trigger": {"type": "number", "minimum": 0, "maximum": 1}
       }
     }
   }
