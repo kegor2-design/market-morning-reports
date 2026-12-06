@@ -413,7 +413,15 @@ def validate_plan_for_agent43(plan: dict) -> None:
             not all('20' in split for split in splits)):
         raise ValueError('Plan does not match the two fixed Agent 4.3 folds and embargo')
     method = plan['method'].lower()
-    if ('로지스틱' in method or 'logistic' in method or
+    # A plan may explicitly prohibit logistic regression.  Do not mistake that
+    # negative constraint for a request to use an unsupported method.
+    method_without_prohibitions = re.sub(
+        r'\b(?:no|not|without)\s+logistic(?:\s+regression)?\b', '', method)
+    method_without_prohibitions = re.sub(
+        r'\bdo\s+not\s+(?:use\s+)?logistic(?:\s+regression)?\b', '',
+        method_without_prohibitions)
+    if ('로지스틱' in method_without_prohibitions or
+            'logistic' in method_without_prohibitions or
             not any(token in method for token in ('빈도', 'bin', 'frequency'))):
         raise ValueError('Plan method exceeds Agent 4.3 standard-library frequency contract')
 

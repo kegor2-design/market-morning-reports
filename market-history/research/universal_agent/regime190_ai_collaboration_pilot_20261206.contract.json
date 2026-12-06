@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "job_id": "regime190_ai_collaboration_pilot_20261206",
+  "base_git_sha": "7a20fef931ed6f3370604b69eb611d255521a95b",
+  "objective": "Use real, separately recorded Codex Researcher and Reviewer calls to select and test one exploratory Regime190 leading-signal hypothesis, with at most one result-driven follow-up experiment.",
+  "classification": "EXPLORATORY_NON_PIT",
+  "budgets": {
+    "max_actual_codex_calls": 6,
+    "max_seconds_per_call": 90,
+    "max_experiments": 2,
+    "new_paid_api": false,
+    "authentication_change": false
+  },
+  "call_priority": [
+    "RESEARCHER_HYPOTHESIS",
+    "INDEPENDENT_REVIEWER_CRITIQUE",
+    "RESEARCHER_REVISED_PLAN",
+    "IMPLEMENT_EXPERIMENT_1",
+    "RESEARCHER_RESULT_ANALYSIS",
+    "IMPLEMENT_EXPERIMENT_2_OR_FINAL_REVIEW"
+  ],
+  "approved_features": [
+    "momentum5",
+    "momentum20",
+    "volatility20",
+    "drawdown60",
+    "relative_kosdaq20"
+  ],
+  "approved_target": "Regime190 crash20: KOSPI twenty-session decline event as defined by the existing Agent 4.3 engine",
+  "approved_splits": [
+    "train 2005-2011; validation 2012-2014; 20-session embargo",
+    "train 2005-2014; validation 2015-2017; 20-session embargo"
+  ],
+  "candidate_evidence": {
+    "price_features": "Available from hashed local KOSPI/KOSDAQ snapshots; previously inspected and exploratory only.",
+    "indicator116": "DGS10-DGS2 has 4204 paired dates but historical intraday availability, complete revision timing and independent holdout are blocked.",
+    "regime190_gate": "190 indicators; PIT_VERIFIED 0; official backtest eligibility 0."
+  },
+  "input_sha256": {
+    "naver_kospi_daily.csv": "b243b958aae4ac360527f8d85e38c2696b8be4379bd77a0833ef977ec2595ae3",
+    "naver_kosdaq_daily.csv": "a3cccdd46ef9b6eb3cb6edf69f753f3b4e888f2b887b7b26f4c2e31126ade9fd",
+    "data_coverage.csv": "f761b86e5e87c6edac372c4d5d71c3f6d044fb288f2650673baefb139fb019d2",
+    "pit_readiness_summary_20261031.json": "74fa93e42f9f391379811018bc8d194f6b49bcde7ac2ca4438a96d4aa9490e99",
+    "indicator116_DATA_REPORT.md": "3f776bbacc822fa213ba247de1c286ebf26cc332395470e86bb1a1103e81f846",
+    "indicator116_PIT_REPORT.md": "cfbffde761c8fde7cd86dfeedcedc3358845b6c6cb3eb06ea32057b266427df6"
+  },
+  "execution_code_sha256": {
+    "isolated_codex.py": "3b65ebe027b61ff199db7721b89b82756202342957c22a8f3d9c8a95f73374ba",
+    "agent43_engine.py": "aed841f20cb12e31020e08f5a5f4163b2616bc70be85f16cc56b2efbdcfee8f4",
+    "agent43_hypothesis.schema.json": "e0aa118d13eadea432056ada21e714ebccf036d2b7856ca98ab860e1b6e3e7dd",
+    "agent42_codex_result.schema.json": "36867cfdd8cfd1f7b7333f4b29aa031b22b7901601c2bf8295926349cc26ca14"
+  },
+  "permissions": {
+    "network_data_collection": false,
+    "operating_database": false,
+    "trading": false,
+    "generated_code_scope": "new private Job and approved research worktree files only",
+    "existing_completed_jobs_write": false
+  },
+  "stop_rules": [
+    "Never replay a failed or uncertain model call.",
+    "Stop when six calls are reserved or consumed.",
+    "Stop if no executable candidate fits approved local data and Agent 4.3.",
+    "Never promote PIT or independent-validation status.",
+    "Poor research performance is not a code error."
+  ]
+}

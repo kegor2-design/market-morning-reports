@@ -26,6 +26,8 @@ class GuidedExperimentTests(unittest.TestCase):
                                         '2005-2014 train / 2015-2017 validation, 20-session embargo'],
                 'method': 'A standard-library binned frequency model'}
         validate_plan_for_agent43(plan)
+        validate_plan_for_agent43(plan | {
+            'method': 'A binned frequency model; no logistic regression or adaptive tuning'})
         with self.assertRaisesRegex(ValueError, 'method'):
             validate_plan_for_agent43(plan | {'method': 'Logistic regression'})
         with self.assertRaisesRegex(ValueError, 'folds'):
