@@ -170,6 +170,9 @@ def _quantile(values: list[float], q: float) -> float:
 
 def calculate(contract: dict, rows: list[dict]) -> dict:
     spec = contract["experiment"]
+    if spec.get("kind") == "kospi_decline_walk_forward_v1":
+        from .kospi_decline_research import calculate as calculate_walk_forward
+        return calculate_walk_forward(contract, rows)
     lookback, horizon = spec["lookback_sessions"], spec["horizon_sessions"]
     closes = [row["close"] for row in rows]
     returns = [b / a - 1 for a, b in zip(closes, closes[1:])]
@@ -266,8 +269,15 @@ def _independent_verify(contract: dict, rows: list[dict], result: dict) -> dict:
     recomputed = calculate(contract, rows)
     left = hashlib.sha256(canonical(result)).hexdigest()
     right = hashlib.sha256(canonical(recomputed)).hexdigest()
-    return {"ok": left == right, "result_sha256": left, "recomputed_sha256": right,
-            "assertion_semantics": "NOT_PROVEN_BY_EXECUTION; fixed contract reviewed separately"}
+    evidence = {"ok": left == right, "result_sha256": left,
+                "recomputed_sha256": right,
+                "assertion_semantics": "NOT_PROVEN_BY_EXECUTION; fixed contract reviewed separately"}
+    if contract["experiment"].get("kind") == "kospi_decline_walk_forward_v1":
+        from .kospi_decline_verifier import verify
+        independent = verify(contract, rows, result)
+        evidence["independent_arithmetic"] = independent
+        evidence["ok"] = evidence["ok"] and independent["ok"]
+    return evidence
 
 
 def _codex_review(contract: dict, state_dir: Path) -> dict:

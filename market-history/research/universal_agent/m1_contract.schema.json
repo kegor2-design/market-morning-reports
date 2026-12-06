@@ -92,6 +92,7 @@
         "signal_quantile", "classification_cutoff", "train_end", "validation_start",
         "validation_end", "minimum_brier_improvement"],
       "properties": {
+        "kind": {"enum": ["kospi_decline_walk_forward_v1"]},
         "lookback_sessions": {"type": "integer", "minimum": 5, "maximum": 60},
         "horizon_sessions": {"type": "integer", "minimum": 1, "maximum": 20},
         "decline_threshold": {"type": "number", "minimum": -0.2, "maximum": -0.005},
@@ -114,6 +115,15 @@
         ,"bootstrap_spec": {"type": "string", "minLength": 20}
         ,"validation_endpoint_policy": {"type": "string", "minLength": 20}
         ,"outcome_policy": {"type": "string", "minLength": 20}
+        ,"validation_years": {"type": "array", "minItems": 2, "uniqueItems": true,
+          "items": {"type": "integer", "minimum": 2011, "maximum": 2018}}
+        ,"feature_windows": {"type": "array", "minItems": 3, "uniqueItems": true,
+          "items": {"type": "integer", "minimum": 5, "maximum": 60}}
+        ,"feature_names": {"type": "array", "minItems": 5, "maxItems": 5,
+          "items": {"type": "string", "minLength": 3}}
+        ,"inner_min_train_years": {"type": "integer", "minimum": 1, "maximum": 5}
+        ,"alert_budget_quantile": {"type": "number", "minimum": 0.5, "maximum": 0.99}
+        ,"bootstrap_seed": {"type": "integer", "minimum": 0}
       }
     }
   }

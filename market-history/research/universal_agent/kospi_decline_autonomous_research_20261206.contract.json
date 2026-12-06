@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "job_id": "kospi_decline_autonomous_research_20261206",
+  "objective": "Diagnose why the frozen M1.1 KOSPI decline model emitted no alerts and test whether approved historical prior-close data contains reproducible decline-risk separation under purged walk-forward evaluation.",
+  "hypothesis": "H1: the fixed 0.5 alert cutoff is incompatible with the trained probability scale; H2: a compact prior-close model may improve rank discrimination or calibration without selecting thresholds on 2019-2025 results.",
+  "input_data": {
+    "path": "/home/kegor2/market-morning-reports-autonomous-repair-resume-e2e/market-history/research/daily-index-validation-20261021/naver_kospi_daily.csv",
+    "source": "NAVER_HASHED_LOCAL collected 2026-10-21; KRX historical vintage unavailable",
+    "sha256": "b243b958aae4ac360527f8d85e38c2696b8be4379bd77a0833ef977ec2595ae3",
+    "minimum_rows": 7000,
+    "evidence_path": "/home/kegor2/market-morning-reports-autonomous-repair-resume-e2e/market-history/research/universal_agent/m11_kospi_data_evidence.json",
+    "evidence_sha256": "8ab2382f39b1f222e791d1f67c8422903f08b5d186cf7d69c2073632686808da"
+  },
+  "pit": {
+    "status": "PIT_UNVERIFIED",
+    "evidence": "The source is one 2026 snapshot without observation-level first-publication timestamps or revision vintages.",
+    "feature_uses_through": "PRIOR_CLOSE",
+    "decision_lag_sessions": 1,
+    "required_action": "Provide licensed observation-level KRX or equivalent vintages and a genuinely unused future evaluation interval."
+  },
+  "research_period": {"start": "2010-01-04", "end": "2025-12-31"},
+  "criteria": {
+    "success": "The preselected calibrated model improves Brier score over the fold-specific training prior with a positive 20-session block-bootstrap lower bound and improves AUPRC in 2013-2018 walk-forward predictions.",
+    "failure": "Threshold changes alone, alert-count increases without rank value, or nonpositive paired uncertainty do not establish improvement.",
+    "uncertainty": "All results are internal EXPLORATORY_NON_PIT evidence; 2019-2025 is diagnostic-only and cannot be a new independent holdout."
+  },
+  "budgets": {"max_seconds": 600, "max_model_calls": 0, "max_retries": 1},
+  "permissions": {
+    "read_paths": [
+      "/home/kegor2/market-morning-reports-autonomous-repair-resume-e2e/market-history/research/daily-index-validation-20261021/naver_kospi_daily.csv",
+      "/home/kegor2/market-morning-reports-autonomous-repair-resume-e2e/market-history/research/universal_agent/m11_kospi_data_evidence.json"
+    ],
+    "network": false,
+    "production_access": false
+  },
+  "outputs": ["state.json", "final_report.json", "blocked_report.json"],
+  "planner_mode": "deterministic",
+  "research_class": "EXPLORATORY_NON_PIT",
+  "experiment": {
+    "kind": "kospi_decline_walk_forward_v1",
+    "lookback_sessions": 20,
+    "horizon_sessions": 5,
+    "decline_threshold": -0.03,
+    "signal_quantile": 0.8,
+    "classification_cutoff": 0.5,
+    "train_end": "2012-12-31",
+    "validation_start": "2013-01-01",
+    "validation_end": "2018-12-31",
+    "minimum_brier_improvement": 0.0,
+    "validation_years": [2013, 2014, 2015, 2016, 2017, 2018],
+    "feature_windows": [5, 20, 60],
+    "feature_names": ["volatility_20", "return_5", "return_20", "drawdown_60", "downside_rms_20"],
+    "inner_min_train_years": 2,
+    "alert_budget_quantile": 0.9,
+    "bootstrap_block_sessions": 20,
+    "bootstrap_replicates": 1000,
+    "bootstrap_sensitivity_blocks": [5, 60],
+    "bootstrap_seed": 20261206,
+    "require_positive_uncertainty_bound": true,
+    "timing_spec": "At origin t, use only close-to-close information ending at t-1 and label close t through close t+5.",
+    "calendar_policy": "Use ordered observed provider sessions without imputing a missing exchange session; calendar completeness remains unverified.",
+    "preprocessing_policy": "Fit scaling, models, probability calibration and alert thresholds separately inside each expanding training fold only.",
+    "baseline_spec": "Use the Beta(1,1)-smoothed event rate from each purged outer training fold as the probability baseline.",
+    "probability_mapping": "Compare the frozen volatility two-bin mapping with unweighted, class-balanced and temporal-OOF Platt-calibrated logistic probabilities.",
+    "bootstrap_spec": "Use deterministic paired moving-block resampling of Brier-loss differences with 20-session blocks and 1000 replicates.",
+    "validation_endpoint_policy": "Purge every training origin whose five-session label endpoint reaches the first origin of the next validation year.",
+    "outcome_policy": "Support requires positive calibrated-model Brier improvement, positive primary uncertainty lower bound and higher AUPRC than the fold prior."
+  }
+}
