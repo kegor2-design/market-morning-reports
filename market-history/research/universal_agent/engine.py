@@ -182,8 +182,9 @@ def initial_state(config: dict, digest: str) -> dict:
                       for task in config['tasks']}, 'events': []}
 
 
-def write_state(path: Path, state: dict) -> None:
-    state['updated_at_utc'] = now()
+def write_state(path: Path, state: dict, *, update_timestamp: bool = True) -> None:
+    if update_timestamp:
+        state['updated_at_utc'] = now()
     data = json.dumps(state, ensure_ascii=False, indent=2).encode('utf-8') + b'\n'
     fd, name = tempfile.mkstemp(prefix='.state-', dir=path.parent)
     try:

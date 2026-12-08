@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "job_id": "regime190_adaptive_research_pilot_20261206",
+  "base_git_sha": "85a162353e36d8d52e3bfd73fce3d764857f88d8",
+  "classification": "EXPLORATORY_NON_PIT",
+  "objective": "Test whether a real Researcher can use experiment-1 evidence to select a distinct, separately reviewed and independently recalculated experiment 2.",
+  "budgets": {
+    "max_actual_codex_calls": 6,
+    "max_seconds_per_call": 90,
+    "max_experiments": 2,
+    "automatic_retry_of_uncertain_call": false,
+    "new_paid_api": false
+  },
+  "inputs": {
+    "kospi_sha256": "b243b958aae4ac360527f8d85e38c2696b8be4379bd77a0833ef977ec2595ae3",
+    "kosdaq_sha256": "a3cccdd46ef9b6eb3cb6edf69f753f3b4e888f2b887b7b26f4c2e31126ade9fd",
+    "availability": "one 2026 local snapshot without observation-level historical publication vintages"
+  },
+  "frozen_common_experiment": {
+    "label": "KOSPI close(t+5)/close(t)-1 <= -0.03",
+    "feature_cutoff": "all features end at close(t-1)",
+    "folds": [
+      "train 2005-2011, validation 2012-2014, strict five-session target purge",
+      "train 2005-2014, validation 2015-2017, strict five-session target purge"
+    ],
+    "excluded_period": "2019-2025 previously inspected holdout",
+    "model": "unweighted C=1 liblinear logistic regression with training-only scaling; Beta(1,1)-smoothed fold prior where no baseline features exist",
+    "alert_threshold": "0.90 quantile of the corresponding fold training scores",
+    "primary_rule": "candidate Brier is lower in both folds, paired 20-session moving-block bootstrap lower bound is positive, and pooled candidate AUPRC exceeds baseline",
+    "secondary_metrics": ["precision", "recall", "event-cluster recall", "fold Brier", "fold AUPRC"],
+    "event_definition": "overlapping or touching positive five-session windows form one event cluster"
+  },
+  "candidate_catalog": {
+    "KOSPI_VOLATILITY_DRAWDOWN": "volatility20 and drawdown60 versus fold prior",
+    "KOSDAQ_RELATIVE_WEAKNESS_INCREMENTAL": "add relative_kosdaq20 to the KOSPI volatility20/drawdown60/return20 baseline",
+    "RATE_SPREAD_LAG": "not executable because release/vintage availability evidence is insufficient"
+  },
+  "call_plan": [
+    "INITIAL_RESEARCHER", "INITIAL_REVIEWER", "CONTRACT_RESEARCHER",
+    "FOLLOWUP_RESEARCHER", "FOLLOWUP_REVIEWER", "FINAL_REVIEWER"
+  ],
+  "permissions": {
+    "network_data_collection": false,
+    "operating_database": false,
+    "trading": false,
+    "existing_completed_jobs_write": false,
+    "github_or_deployment": false
+  }
+}
