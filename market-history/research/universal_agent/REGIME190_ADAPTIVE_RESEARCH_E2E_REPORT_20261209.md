@@ -14,6 +14,16 @@
 
 The final AI Reviewer returned `INVALID` for the combined claim set. It accepted the scientific result split and acknowledged that experiment 2 was executed and recalculated, but its input intentionally lacked host execution manifests and therefore could not substantiate the process claims. The model decision is preserved. Process status is derived separately from host-owned call manifests, response hashes, checkpoints, and independent recalculation, rather than model self-attestation.
 
+### Follow-up: execution evidence recovery (2026-12-09)
+
+The exact Parent Job was found at `.universal_private/regime190_adaptive_research_pilot_20261206` in the BASE worktree. Its six actual call directories contain request, response, schema, and execution manifest files. The exact report and Job ID were also searched across all registered Git worktrees and `/home/kegor2/progress`; no other copy of this Parent Job was found. Nearby Job directories were not used as evidence.
+
+For calls 1–6, recomputed manifest SHA-256 values match the call ledger and request sidecars respectively: `79ea9263f2702fe23157e14e875d0564741afff7b19f46da3825c6a4e52a2805`, `f55e823684147545c8199f437b54b74f7ebafd124ed734a7b76138923f751ad7`, `7b3962b3ffcb07889b4f2431b078077dbc89148c2f441540b1cab8dcb564fd12`, `44d4a1e101e5d35dc3b8d27e29e1d98ecce69ac3c23f4018da18b1dfa2537677`, `590c1c5559888685d2ecab36fed5e7c68b56dbffe9e07afcacf5716b24c56845`, `2698ec532ebbb25e63cff07cf6bfb58890d312d7ffefaf1f77ee390310f19aac`. Requests bind each to the exact Parent Job, call number, role, input hash, response hash, and exit code; the response files validate against their saved schemas. All six roles and outputs correspond to the report ledger.
+
+The precise omission was in the code that assembled call 6's prompt: it passed both compact experiment summaries and claim strings, but not the five preceding calls' host evidence. The recorded final Reviewer input SHA-256 is `8ada4908859a6ee84fd1a2118a7f2cfbd47c9780edf65d1e904516492c6f853d`. The call 6 execution manifest is generated only after that input is sent, so it cannot be evidence in its own prompt; host audit verifies call 6 after completion. The prior `INVALID` response and its bytes remain unchanged.
+
+The future Reviewer contract now supplies calls 1–5 only after deterministic checks of their actual request, manifest, response, schema, ledger identity, role, exit status, and recomputed hashes. Missing files, byte/hash mismatch, a different Job ID, or a different role/call are rejected before Reviewer invocation. Regression tests cover valid evidence, missing evidence, altered manifest bytes, foreign Job identity, and role mismatch. The FINAL_REVIEWER prompt explicitly identifies this evidence field as required for process claims.
+
 ## 2. Inputs and frozen design
 
 | Item | Value |
@@ -122,12 +132,12 @@ No scientific threshold, test expectation, frozen contract, input data, or prior
 
 ## 9. Verification and invariants
 
-- Targeted adaptive suite: 5/5 PASS.
-- Universal Agent: 276/276 PASS.
+- Targeted adaptive suite: 6/6 PASS.
+- Universal Agent: 277/277 PASS.
 - Regime190: 60/60 PASS.
-- Total HEAD: 336/336 PASS.
+- Total HEAD: 337/337 PASS.
 - BASE: 331/331 PASS from the preserved baseline evidence.
-- Existing test IDs removed or renamed: 0. Five new adaptive tests were added.
+- Existing test IDs removed or renamed: 0. The evidence contract regression adds one test method covering five required evidence cases.
 - Python compileall: PASS.
 - JSON schema and probe validation: PASS; valid probe accepted, invalid probe rejected.
 - `git diff --check`: PASS.

@@ -301,6 +301,54 @@ def _model_experiment(experiment: dict) -> dict:
     }
 
 
+def _reviewer_execution_evidence(state_dir: Path, state: dict,
+                                 roles: tuple[str, ...]) -> list[dict]:
+    """Load and verify actual preceding-call evidence before exposing it to a reviewer."""
+    calls = state.get("calls", [])
+    if len(calls) < len(roles):
+        raise ValueError("Required reviewer execution evidence is missing")
+    output = []
+    for number, role in enumerate(roles, 1):
+        ledger = calls[number - 1]
+        call_dir = state_dir / f"call_{number:02d}_{role.lower()}"
+        request_path = call_dir / "request.json"
+        manifest_path = call_dir / "execution_manifest.json"
+        response_path = call_dir / "response.json"
+        if not all(path.is_file() and not path.is_symlink()
+                   for path in (request_path, manifest_path, response_path)):
+            raise ValueError(f"Required reviewer evidence file missing for call {number}")
+        request = json.loads(request_path.read_text())
+        raw_manifest = manifest_path.read_bytes()
+        manifest = json.loads(raw_manifest)
+        manifest_sha = hashlib.sha256(raw_manifest).hexdigest()
+        response_sha = _sha(response_path)
+        if (ledger.get("call_number", number) != number or ledger.get("role") != role
+                or ledger.get("status") != "VERIFIED" or ledger.get("exit_code") != 0
+                or request.get("job_id") != JOB_ID or request.get("call_number") != number
+                or request.get("role") != role or request.get("status") != "VERIFIED"
+                or request.get("exit_code") != 0
+                or request.get("execution_manifest_sha256") != manifest_sha
+                or ledger.get("execution_manifest_sha256") != manifest_sha
+                or request.get("response_sha256") != response_sha
+                or ledger.get("response_sha256") != response_sha
+                or request.get("input_sha256") != manifest.get("input_sha256")
+                or ledger.get("input_sha256") != request.get("input_sha256")):
+            raise ValueError(f"Reviewer evidence identity or SHA mismatch for call {number}")
+        response = json.loads(response_path.read_text())
+        validate(response, json.loads((call_dir / "schema.json").read_text()))
+        if response.get("role") != role:
+            raise ValueError(f"Reviewer evidence response role mismatch for call {number}")
+        output.append({
+            "job_id": JOB_ID, "call_number": number, "role": role,
+            "exit_code": 0, "response_schema_validation": "PASS",
+            "input_sha256": request["input_sha256"],
+            "response_sha256": response_sha,
+            "manifest_sha256": manifest_sha,
+            "manifest": manifest,
+        })
+    return output
+
+
 def _prelaunch_reservation(state_dir: Path, state: dict, role: str) -> tuple[int, Path] | None:
     """Reuse only a reservation proven not to have reached execution preflight."""
     number = state.get("calls_reserved", 0)
@@ -582,6 +630,10 @@ def run(state_dir: Path) -> dict:
             "experiment_1": _model_experiment(state["experiment_1"]),
             "experiment_2": (_model_experiment(state["experiment_2"])
                              if ran_second else state["experiment_2"]),
+            "verified_execution_evidence": _reviewer_execution_evidence(
+                state_dir, state, ("INITIAL_RESEARCHER", "INITIAL_REVIEWER",
+                                   "CONTRACT_RESEARCHER", "FOLLOWUP_RESEARCHER",
+                                   "FOLLOWUP_REVIEWER")),
             "claims": ["AI_COLLABORATION_VERIFIED", "AUTONOMOUS_RESEARCH_COMPLETED",
                        "ADAPTIVE_RESEARCH_VERIFIED if and only if experiment 2 executed and verified",
                        "All scientific claims remain EXPLORATORY_NON_PIT"]})

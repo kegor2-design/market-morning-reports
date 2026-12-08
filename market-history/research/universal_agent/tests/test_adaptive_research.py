@@ -11,6 +11,68 @@ from universal_agent.adaptive_research_verifier import verify
 
 
 class AdaptiveResearchTests(unittest.TestCase):
+    def _evidence_fixture(self, directory):
+        root = Path(directory)
+        roles = ("INITIAL_RESEARCHER", "INITIAL_REVIEWER")
+        state = {"calls": []}
+        for number, role in enumerate(roles, 1):
+            call_dir = root / f"call_{number:02d}_{role.lower()}"
+            call_dir.mkdir()
+            response = {"role": role}
+            (call_dir / "schema.json").write_text(json.dumps({
+                "type": "object", "properties": {"role": {"type": "string"}},
+                "required": ["role"], "additionalProperties": False}))
+            response_path = call_dir / "response.json"
+            response_path.write_text(json.dumps(response))
+            manifest = {"input_sha256": f"input-{number}", "command_sha256": f"cmd-{number}"}
+            manifest_path = call_dir / "execution_manifest.json"
+            manifest_path.write_text(json.dumps(manifest))
+            manifest_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+            response_sha = hashlib.sha256(response_path.read_bytes()).hexdigest()
+            request = {"job_id": adaptive_research.JOB_ID, "call_number": number,
+                       "role": role, "status": "VERIFIED", "exit_code": 0,
+                       "input_sha256": f"input-{number}", "response_sha256": response_sha,
+                       "execution_manifest_sha256": manifest_sha}
+            (call_dir / "request.json").write_text(json.dumps(request))
+            state["calls"].append({"call_number": number, "role": role, "status": "VERIFIED",
+                                   "exit_code": 0, "input_sha256": f"input-{number}",
+                                   "response_sha256": response_sha,
+                                   "execution_manifest_sha256": manifest_sha})
+        return root, state, roles
+
+    def test_final_reviewer_evidence_complete_missing_tampered_and_wrong_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, state, roles = self._evidence_fixture(directory)
+            evidence = adaptive_research._reviewer_execution_evidence(root, state, roles)
+            self.assertEqual(len(evidence), 2)
+            self.assertEqual([row["role"] for row in evidence], list(roles))
+            self.assertTrue(all(row["response_schema_validation"] == "PASS" for row in evidence))
+            (root / "call_02_initial_reviewer/execution_manifest.json").unlink()
+            with self.assertRaisesRegex(ValueError, "missing"):
+                adaptive_research._reviewer_execution_evidence(root, state, roles)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root, state, roles = self._evidence_fixture(directory)
+            manifest = root / "call_01_initial_researcher/execution_manifest.json"
+            manifest.write_text(manifest.read_text() + " ")
+            with self.assertRaisesRegex(ValueError, "SHA mismatch"):
+                adaptive_research._reviewer_execution_evidence(root, state, roles)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root, state, roles = self._evidence_fixture(directory)
+            request = root / "call_02_initial_reviewer/request.json"
+            value = json.loads(request.read_text())
+            value["job_id"] = "another_job"
+            request.write_text(json.dumps(value))
+            with self.assertRaisesRegex(ValueError, "identity or SHA mismatch"):
+                adaptive_research._reviewer_execution_evidence(root, state, roles)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root, state, roles = self._evidence_fixture(directory)
+            state["calls"][1]["role"] = "CONTRACT_RESEARCHER"
+            with self.assertRaisesRegex(ValueError, "identity or SHA mismatch"):
+                adaptive_research._reviewer_execution_evidence(root, state, roles)
+
     def test_inventory_matches_approved_local_snapshots(self):
         value = adaptive_research.inventory()
         self.assertEqual(value["input_sha256"], adaptive_research.EXPECTED_INPUTS)
