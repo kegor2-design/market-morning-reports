@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "job_id": "kospi_volatility_feedback_m2_live_v2_20261205",
+  "objective": "Analyze why 698 high-volatility regimes produced zero 0.5-threshold alerts and propose the next non-inflated research plan without reusing the inspected 2019-2025 holdout as independent validation.",
+  "prior_contract": "m11_kospi_exploratory.contract.json",
+  "prior_result": {
+    "outcome": "COMPLETED_EXPLORATORY_NON_PIT",
+    "conclusion": "INCONCLUSIVE",
+    "validation_period": ["2019-01-01", "2025-12-31"],
+    "observations": 1714,
+    "decline_events": 184,
+    "high_volatility_regimes": 698,
+    "predicted_alerts_at_0_5": 0,
+    "brier_improvement": 0.0008146457272691782,
+    "brier_improvement_95ci": [-0.0012908834242334644, 0.003362310331878842],
+    "pit_verified": false,
+    "model_calls": 0
+  },
+  "approved_actions": ["ACQUIRE_INDEPENDENT_PIT_DATA",
+    "EVALUATE_ON_SEALED_FUTURE_HOLDOUT", "AUDIT_EXISTING_PIPELINE_ONLY"],
+  "available_independent_data": [],
+  "budgets": {"max_model_calls": 1, "max_revisions": 1, "max_seconds_per_call": 90},
+  "permissions": {"network": false, "production_access": false,
+    "execute_model_code": false, "activate_new_data": false},
+  "required_limitations": ["PIT_UNVERIFIED", "NO_STRATEGY_VALIDATION_CLAIM",
+    "NO_2019_2025_HOLDOUT_REUSE_AS_INDEPENDENT_VALIDATION"]
+}
