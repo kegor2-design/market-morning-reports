@@ -36,8 +36,8 @@ def snapshot():
     return {
         "worktree": str(directory("--show-toplevel")),
         "branch": git("branch", "--show-current"),
-        "head": git("rev-parse", "--verify", "HEAD"),
-        "status": git("status", "--porcelain=v1", "--untracked-files=all",
+        "head": git("rev-parse", "--verify", "HEAD^{commit}"),
+        "status": git("--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all",
                       "--ignore-submodules=none"),
     }
 
@@ -302,6 +302,7 @@ def dispatch(args, state):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("health", help="Print local Git worktree health as JSON.")
     packet = commands.add_parser("packet")
     execute = commands.add_parser("exec")
     for p in (packet, execute):
@@ -325,6 +326,13 @@ def main():
     args = parser.parse_args()
 
     try:
+        if args.action == "health":
+            state = snapshot()
+            if not state["branch"]:
+                raise ValueError("Detached HEAD: health requires a checked-out branch.")
+            print(json.dumps({"schema_version": 1, "branch": state["branch"],
+                              "head": state["head"], "clean": not state["status"]}))
+            return 0
         if args.action == "packet":
             print(task_packet(json.loads(args.issue.read_text()), args.branch, args.base), end="")
             return 0

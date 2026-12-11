@@ -38,11 +38,14 @@ class CoordinatorTest(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.repo, text=True).strip()
 
-    def cli(self, *args, code=0, env=None):
-        result = subprocess.run(
+    def cli_result(self, *args, cwd=None, env=None):
+        return subprocess.run(
             [sys.executable, str(SCRIPT), *map(str, args)],
-            cwd=self.repo, capture_output=True, text=True, env=env, timeout=20,
+            cwd=cwd or self.repo, capture_output=True, text=True, env=env, timeout=20,
         )
+
+    def cli(self, *args, code=0, env=None):
+        result = self.cli_result(*args, env=env)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return result.stdout + result.stderr
 
@@ -51,6 +54,52 @@ class CoordinatorTest(unittest.TestCase):
         self.git("add", "answer.py")
         self.git("commit", "-m", f"Answer {answer}")
         return self.git("rev-parse", "HEAD")
+
+    def test_health_reports_clean_checkout_without_writes(self):
+        self.git("branch", "-m", "main")
+        head = self.commit_answer(42)
+        index = self.repo / ".git" / "index"
+        before = index.read_bytes()
+        # Make the cached file timestamp stale while keeping the contents clean.
+        os.utime(self.repo / "answer.py", (1000000000, 1000000000))
+        report = json.loads(self.cli("health"))
+        self.assertEqual(report, {"schema_version": 1, "branch": "main",
+                                  "head": head, "clean": True})
+        self.assertIs(type(report["schema_version"]), int)
+        self.assertIs(report["clean"], True)
+        self.assertEqual(index.read_bytes(), before)
+        self.assertFalse((self.repo / ".git" / "development-coordinator").exists())
+
+    def test_health_reports_dirty_worktree_from_subdirectory(self):
+        subdir = self.repo / "nested"
+        subdir.mkdir()
+        self.commit_answer(42)
+        def assert_dirty(change):
+            with self.subTest(change=change):
+                result = self.cli_result("health", cwd=subdir)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIs(json.loads(result.stdout)["clean"], False)
+
+        untracked = self.repo / "new.txt"
+        untracked.touch()
+        assert_dirty("untracked")
+        untracked.unlink()
+        (self.repo / "answer.py").write_text("print(41)\n")
+        assert_dirty("unstaged")
+        self.git("add", "answer.py")
+        assert_dirty("staged")
+
+    def test_health_rejects_invalid_git_states(self):
+        self.git("checkout", "-q", "--detach")
+        unborn = self.root / "unborn"
+        self.git("init", "-q", "-b", "main", str(unborn))
+        for cwd in (self.repo, unborn, self.root):
+            with self.subTest(cwd=cwd):
+                result = self.cli_result("health", cwd=cwd)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertTrue(result.stderr.strip())
+                self.assertNotIn("Traceback", result.stderr)
 
     def test_issue_revision_and_retest(self):
         packet = self.cli("packet", self.issue, BRANCH, self.base)

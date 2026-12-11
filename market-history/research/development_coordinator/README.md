@@ -4,6 +4,28 @@ The coordinator takes a local Issue snapshot, hands it to the local Codex CLI,
 runs an operator-selected test, and records a review decision for a Git commit.
 `READY_FOR_PR` is a local review result. Publishing requires a separate action.
 
+## Worktree health
+
+From the repository root, run
+
+```bash
+python3 market-history/research/development_coordinator/coordinator.py health
+```
+
+The command inspects the worktree containing the current directory. It prints
+one JSON object with the schema version, checked-out branch, full HEAD commit
+SHA and a boolean indicating whether the whole worktree is clean.
+
+```json
+{"schema_version": 1, "branch": "main", "head": "0123456789abcdef0123456789abcdef01234567", "clean": true}
+```
+
+Both clean and dirty worktrees exit 0. Staged changes, unstaged changes and
+untracked files count as dirty. Git ignores excluded files. The check is
+read-only and requires only local Git and Python. A detached HEAD, a branch
+without a commit, or a Git failure produces a diagnostic on stderr and a
+nonzero exit with empty stdout.
+
 ## Local workflow
 
 Use Linux, Python 3.10+, Git and a trusted copy of `coordinator.py`. Dispatch
