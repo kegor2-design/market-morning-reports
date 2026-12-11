@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["role", "decision", "template_id", "hypothesis", "rationale", "criticisms", "required_changes", "contract", "limitations"],
+  "properties": {
+    "role": {"enum": ["RESEARCHER", "REVIEWER"]},
+    "decision": {"enum": ["PROCEED", "REVISE", "REJECT", "STOP", "INCONCLUSIVE"]},
+    "template_id": {"enum": ["VOLATILITY_DRAWDOWN_INCREMENTAL", "KOSDAQ_RELATIVE_INCREMENTAL", "RATE_SPREAD_LAG", "STOP"]},
+    "hypothesis": {"type": "string", "minLength": 1, "maxLength": 2000},
+    "rationale": {"type": "string", "minLength": 1, "maxLength": 4000},
+    "criticisms": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 1000}, "maxItems": 20},
+    "required_changes": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 1000}, "maxItems": 20},
+    "contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["horizon_sessions", "candidate_features", "baseline_features", "model_rule", "population", "splits", "event_clustering", "metrics", "success_rule", "failure_rule"],
+      "properties": {
+        "horizon_sessions": {"type": "integer", "const": 5},
+        "candidate_features": {"type": "array", "items": {"enum": ["momentum5", "momentum20", "volatility20", "drawdown60", "relative_kosdaq20"]}, "minItems": 1, "maxItems": 2},
+        "baseline_features": {"type": "array", "items": {"enum": ["momentum5", "momentum20", "volatility20", "drawdown60", "relative_kosdaq20"]}, "minItems": 1, "maxItems": 1},
+        "model_rule": {"type": "string", "const": "TRAIN_ONLY_TERTILE_FREQUENCY_LAPLACE2"},
+        "population": {"type": "string", "const": "ALL_ELIGIBLE_NO_REGIME_FILTER"},
+        "splits": {"type": "string", "const": "FIXED_2005_2011_TO_2012_2014_AND_2005_2014_TO_2015_2017"},
+        "event_clustering": {"type": "string", "const": "MERGE_TOUCHING_5_SESSION_POSITIVE_WINDOWS"},
+        "metrics": {"type": "array", "items": {"enum": ["brier", "average_precision", "precision", "recall", "event_recall", "brier_delta_block_bootstrap_ci"]}, "minItems": 6, "maxItems": 6},
+        "success_rule": {"type": "string", "minLength": 1, "maxLength": 2000},
+        "failure_rule": {"type": "string", "minLength": 1, "maxLength": 2000}
+      }
+    },
+    "limitations": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 1000}, "minItems": 1, "maxItems": 20}
+  }
+}

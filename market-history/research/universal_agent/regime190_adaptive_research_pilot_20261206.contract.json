@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "job_id": "regime190_adaptive_research_pilot_20261206",
+  "parent_research_job_id": "regime190_ai_collaboration_pilot_20261206",
+  "base_git_sha": "85a162353e36d8d52e3bfd73fce3d764857f88d8",
+  "classification": "EXPLORATORY_NON_PIT",
+  "objective": "Verify that actual separated AI Researcher and Reviewer calls can select, review, execute, analyze, and adapt to a distinct second Regime190 experiment.",
+  "budgets": {"max_actual_codex_calls": 6, "max_seconds_per_call": 90, "max_experiments": 2, "new_paid_api": false},
+  "fixed_evaluation": {"horizon_sessions": 5, "bootstrap_resamples": 1000, "bootstrap_block_sessions": 5, "seed": 190120612, "population": "all eligible observations without Regime190 filter"},
+  "permissions": {"network_data_collection": false, "operating_database": false, "trading": false, "existing_completed_jobs_write": false},
+  "stop_rules": ["Never retry an uncertain model call", "Never exceed six reserved calls", "Never tune thresholds or bins after results", "Never promote PIT or independent-validation status", "Do not confuse hypothesis failure with code error"]
+}
