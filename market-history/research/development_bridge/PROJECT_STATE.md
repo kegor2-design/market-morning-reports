@@ -2,6 +2,20 @@
 
 **Updated:** 2026-12-14 KST. **Scope:** historical user/assistant reports + GitHub source directly inspected this session. **Purpose:** future assistants and operators should start here rather than rediscovering architecture. This is a *living inventory*, not proof that historical tests still pass. All operational claims must be reconfirmed before production use.
 
+## Vultr full regression and synthetic isolation — 2026-12-14 KST
+
+Operator supplied terminal output from `mydream2000-vultr` using non-root `kegor2`. Pinned tested commit `fdfc3e8fb56061be692b14dbd4e6701cbbd6d70f`, private Git cache `/home/kegor2/mydream-verify.K47Dd5dv`, receipt/log directory `fdfc3e8fb560-_jx5__57` under that cache. The terminal showed successful SHA fetch and equality check, then:
+
+```text
+EVIDENCE fdfc3e8fb560-_jx5__57
+coordinator 92 OK
+approval 11 OK
+verification 18 OK
+BRIDGE_REGRESSION_PASS fdfc3e8fb56061be692b14dbd4e6701cbbd6d70f SYNTHETIC_PILOT_PASS REPLAY_DENIED MODEL_CALLS=0
+```
+
+Status **VULTR_SYNTHETIC_REGRESSION_PASS**, 121 fixed tests and real Codex sandbox pilot on a temporary synthetic candidate. This supersedes the earlier Vultr-pending statement for this exact code commit. Evidence source is user-pasted terminal output, with no direct host shell or independent signed receipt inspection. The verifier reports zero model calls. It does not run a live implementer/reviewer, create a real PR for a candidate, establish a persistent authenticated development runner, or prove full Universal Agent and Regime190 regressions. The draft PR remains unmerged. No operational trading or DB change. Next obtain independent receipt and input provenance, then stage a separately scoped real development job with review and bounded resource usage. The user has approved isolated research/development and GitHub PR work, while operational deployment, live trading, production DB and additional payment remain outside scope.
+
 ## Current checkpoint — 2026-12-14 KST
 
 PR #18 draft, `research/development-bridge-adapter-20261214`. Pilot record `871a8b99`, hardening `fc2e8cb2f1de96abc4ea5030291d8de285011e42`, reusable verifier `fdfc3e8fb56061be692b14dbd4e6701cbbd6d70f`. **Latest code tested locally. Vultr confirmed only for the earlier d66f5741 pilot.** No continuous service, remote job submission, independent approval, merge or production deployment. No model used by these test programs. No database connection or schema change.
