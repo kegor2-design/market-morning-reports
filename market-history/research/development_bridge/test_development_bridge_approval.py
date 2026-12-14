@@ -47,5 +47,10 @@ class ApprovalOfflineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bind_approval(VALIDATED, dict(APPROVAL, max_calls=True))
 
+    def test_rejects_budget_above_hard_limits(self):
+        for key, value in (("max_seconds", 1801), ("max_calls", 7)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                bind_approval(VALIDATED, dict(APPROVAL, **{key: value}))
+
 if __name__ == "__main__":
     unittest.main()
