@@ -573,12 +573,16 @@ def main():
             print(packet, end="")
             return 0
         with locked_state() as state:
+            if feedback_loop.bridge_worktree(state) and args.action != "loop-resume":
+                raise ValueError("Use the staged Bridge checkpoint and loop-resume in this worktree.")
             if args.action in ("loop", "loop-resume"):
                 if (args.action == "loop"
                         and args.approval_profile == "coordinator-self-development"):
                     agent_scope.require_isolated_runtime(args.worktree, args.base)
                 elif args.action == "loop-resume" and (state / feedback_loop.CHECKPOINT).exists():
-                    checkpoint = feedback_loop.load(state / feedback_loop.CHECKPOINT)
+                    path = state / feedback_loop.CHECKPOINT
+                    checkpoint = (agent_scope.read_private_json(path) if feedback_loop.bridge_worktree(state)
+                                  else feedback_loop.load(path))
                     if checkpoint.get("approval_profile") == "coordinator-self-development":
                         agent_scope.require_isolated_runtime(
                             Path(checkpoint["worktree"]), checkpoint["base"])

@@ -29,7 +29,7 @@ def check(execute=False):
             or (admin / "gitdir").read_text().rstrip("\n") != str(root / ".git")):
         raise ValueError("Registered linked worktree required")
     with c.locked_state() as state:
-        if (state / loop.CHECKPOINT).exists():
+        if loop.bridge_worktree(state) or (state / loop.CHECKPOINT).exists():
             raise ValueError("Use a dedicated worktree without a model checkpoint")
         grant = scope.read_private_json(admin / GRANT)
         if not isinstance(grant, dict) or set(grant) != {

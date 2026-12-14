@@ -16,6 +16,8 @@ class CandidateTest(unittest.TestCase):
         f = self.f = bridge.HandoffTest()
         self.addCleanup(f.doCleanups)
         f.setUp()
+        # Ordinary candidate checks use a separate worktree without a model grant.
+        f.grant.unlink()
         test = str(Path(fixture.AGENT).parent / "tests/test_answer.py")
         p = f.repo / test
         p.parent.mkdir()
@@ -82,3 +84,7 @@ class CandidateTest(unittest.TestCase):
     def test_scope_revoked(self):
         self.f.scope.unlink()
         self.assertNotEqual(self.call().returncode, 0)
+
+    def test_separate_from_model_grants(self):
+        self.f.grant.write_text(json.dumps(self.f.request))
+        self.assertIn("dedicated worktree", self.call().stderr)

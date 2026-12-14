@@ -28,8 +28,8 @@ def stage(raw):
         raise ValueError("Expected a registered operator worktree")
     with coordinator.locked_state() as state:
         checkpoint = state / feedback_loop.CHECKPOINT
-        if checkpoint.exists():
-            raise ValueError("Existing checkpoint")
+        if checkpoint.exists() or (state / feedback_loop.BRIDGE_LEASE).exists():
+            raise ValueError("Existing checkpoint or Bridge lease")
         # Private grant includes the independently captured Issue and exact budgets.
         grant = agent_scope.read_private_json(admin / GRANT)
         binding = validate(grant)["approval_binding"]
@@ -53,5 +53,7 @@ def stage(raw):
             raise ValueError("Scope changed during preparation")
         digest = feedback_loop.bridge_digest(grant)
         run["bridge"] = {"grant_sha256": digest, "runtime": hashes, "max_seconds": grant["max_seconds"]}
+        coordinator.write_record(state / feedback_loop.BRIDGE_LEASE,
+                                 feedback_loop.bridge_lease(run), exclusive=True)
         coordinator.write_record(checkpoint, run, exclusive=True)
         return {"status": "STAGED", "run_id": run["run_id"], "grant_sha256": digest}

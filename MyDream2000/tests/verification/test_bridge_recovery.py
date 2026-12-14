@@ -3,6 +3,7 @@ import json
 import unittest
 
 import test_bridge_handoff as handoff
+import feedback_loop
 
 
 class RecoveryTest(unittest.TestCase):
@@ -42,3 +43,50 @@ class RecoveryTest(unittest.TestCase):
         self.assertNotEqual(f.cli_result("loop-resume", env=f.models()).returncode, 0)
         self.assertEqual(json.loads(f.record.read_bytes())["calls"], 0)
         self.assertEqual(f.git("rev-parse", "HEAD"), f.base)
+
+    def assert_stopped(self, change):
+        f = self.case
+        f.stage()
+        run = json.loads(f.record.read_bytes())
+        change(run)
+        f.record.write_text(json.dumps(run))
+        result = f.cli_result("loop-resume", env=f.models())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(f.git("rev-parse", "HEAD"), f.base)
+        self.assertFalse((f.record.parent / "latest-dispatch.json").exists())
+
+    def test_removed_binding_is_not_an_ordinary_run(self):
+        self.assert_stopped(lambda r: r.pop("bridge"))
+
+    def test_clock_shift_cannot_restore_time_budget(self):
+        self.assert_stopped(lambda r: r.update(started_at=r["started_at"] + 60,
+                                               deadline=r["deadline"] + 60))
+
+    def test_missing_lease(self):
+        self.assert_stopped(lambda _: (self.case.record.parent / feedback_loop.BRIDGE_LEASE).unlink())
+
+    def test_reservation_survives_checkpoint_rollback(self):
+        self.assert_stopped(lambda _: (self.case.record.parent / "bridge-call-1.json").write_text("{}"))
+
+    def test_checkpoint_cannot_claim_a_call(self):
+        self.assert_stopped(lambda r: r.update(calls=1))
+
+    def test_revocation_and_removed_binding(self):
+        def revoke(run):
+            self.case.grant.unlink()
+            run.pop("bridge")
+        self.assert_stopped(revoke)
+
+    def test_no_restaging_after_losing_checkpoint(self):
+        f = self.case
+        f.stage()
+        f.record.unlink()
+        with self.assertRaisesRegex(ValueError, "lease"):
+            f.stage()
+
+    def test_no_standalone_test_in_bridge_worktree(self):
+        f = self.case
+        f.stage()
+        result = f.cli_result("test", f.request["branch"], str(f.root / "output"),
+                              "--", "/usr/bin/true")
+        self.assertIn("staged Bridge checkpoint", result.stderr)
