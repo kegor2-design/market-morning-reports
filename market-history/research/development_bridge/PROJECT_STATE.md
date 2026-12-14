@@ -2,7 +2,20 @@
 
 **Updated:** 2026-12-14 KST. **Scope:** historical user/assistant reports + GitHub source directly inspected this session. **Purpose:** future assistants and operators should start here rather than rediscovering architecture. This is a *living inventory*, not proof that historical tests still pass. All operational claims must be reconfirmed before production use.
 
-## Vultr pilot preparation — 2026-12-14 KST
+## Vultr synthetic pilot result — 2026-12-14 KST
+
+PR #18, `research/development-bridge-adapter-20261214`, tested commit `d66f574128f31d576cbc2dc15437ce827ebbe313`. **PASS for this synthetic candidate only**, based on operator-provided Vultr terminal output. No direct shell observation, host attestation or signed receipt. This supersedes the earlier pending pilot. The operator used a non-root account, umask 077, a fresh 0700 temporary directory with exit cleanup, shallow Git fetch with the full SHA, FETCH_HEAD equality and git archive of only the Coordinator and pilot. Command and observed lines:
+
+```text
+python3 -I -B -S MyDream2000/tests/verification/vultr_candidate_smoke.py
+PREFLIGHT_ONLY
+TESTED_NOT_REVIEWED
+SYNTHETIC_PILOT_PASS REPLAY_DENIED
+```
+
+The pinned script checks refusal of an overly permissive grant, runs one fixed assertion for a synthetic direct child via the sandbox CLI, then checks rejection of a second attempt in the same worktree. Temporary state only. No independent code review, cross-worktree replay proof, persistent installation, model execution, production DB, release, merge or automatic dispatch. Preserve the separate read-only Research Bridge. Next verify the complete Bridge regression set and persistent development-only evidence on Vultr.
+
+## Earlier Vultr pilot preparation — 2026-12-14 KST
 
 Added MyDream2000/tests/verification/vultr_candidate_smoke.py on PR #18 after 92353d3e. From pinned checkout as unprivileged research user with trusted PATH, run `umask 077` then `python3 -I -B -S MyDream2000/tests/verification/vultr_candidate_smoke.py`. Synthetic temporary repository only, dummy Issue, no remote registration or permanent grants. Local permission rejection and preflight succeeded, actual sandbox returned SANDBOX_PROBE_FAILED. No Vultr execution. Only SYNTHETIC_PILOT_PASS REPLAY_DENIED counts for this pilot. Next verify on isolated Vultr account, review evidence, then separately provision persistent development-only runtime with narrow grants, revocation and signed receipts. No automatic promotion or production changes.
 
@@ -131,7 +144,7 @@ New linked-worktree E2E uses real commits and Python tests with simulated roles 
 - Research jobs reported: `p0_asset_inventory_20261213`, `p0_price_coverage_20261213_01`; result handler 2/2 in prior report. Fixture restoration 14/14 verified, 12 restored, idempotent; full regression remained pending. No inference of live worker status from these historical receipts.
 - Data collection validation required: source URL/API, instrument ID, event vs ingestion vs availability timestamp, timezone, historical constituent/classification source, content hash, revision/vintage, coverage/missingness, rate-limit/error classification, backfill provenance, as-of join tests, leakage tests. **These are required fields, not proof all pipelines implement them.**
 
-## 5. Test and phase history (historical reports, not rerun on this branch)
+## 5. Test and phase history at intake (see current results above)
 | Date / phase | Reported result | Qualification |
 | --- | --- | --- |
 | 2026-11-25 Coordinator Phase 1, PR #2 | 15/15, health smoke PASS | Historical, commit `5a808f45` |
@@ -157,9 +170,9 @@ New linked-worktree E2E uses real commits and Python tests with simulated roles 
 - Read-only test sandbox, no network, immutable operator-selected argv and input grant, separate implementer and reviewer, evidence receipts. Review outcomes `accept/revise/block/unverified`; `READY_FOR_PR` is **not** GitHub PR publication.
 - Default loop deadline 900 seconds, hard cap 1800; max six role invocations, initial implementation + two revisions. Resume from same worktree using `loop-resume` and private checkpoint. Role/test uncertainty may consume remaining budget; do not reset budgets on retry.
 - Local health: `python3 market-history/research/development_coordinator/coordinator.py health`. Local feedback loop invocation and test-input examples are in verified Coordinator README on reference branch.
-- **Security defect to address before server integration:** current Bridge `bind_approval` accepts a caller-provided approval dict with booleans; it cannot prove who approved it. It also only checks budgets are positive, not that they are <= requested/approved maximum. Treat its `APPROVED_OFFLINE_ONLY` status as untrusted metadata, never as an execution grant.
+- **At intake, before the changes above:** Bridge `bind_approval` accepts a caller-provided approval dict with booleans; it cannot prove who approved it. It also only checks budgets are positive, not that they are <= requested/approved maximum. Treat its `APPROVED_OFFLINE_ONLY` status as untrusted metadata, never as an execution grant.
 
-## 7. Development Bridge exact status and blockers
+## 7. Initial Development Bridge status at intake (superseded above)
 - Branch `research/development-bridge-adapter-20261214`; PR #18 draft: https://github.com/kegor2-design/market-morning-reports/pull/18.
 - Original offline validator returns `VALIDATED_NOT_AUTHORIZED`, checks issue URL/state, research branch, base SHA, scoped Agent files, argv syntax, 1..1800 seconds and 1..6 calls. The arbitrary argv is **untrusted and not executable**.
 - Approval module commit `c7bc38b7b1202e96059bb454349e8939d89c22ce` is fetched; master document originally committed `0f022bce5ca4db661846b767d4879bbfdae26ba3`.
