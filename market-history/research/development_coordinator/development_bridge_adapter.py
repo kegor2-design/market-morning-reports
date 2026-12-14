@@ -19,6 +19,10 @@ def validate(request):
         raise ValueError("Unsupported version")
     if not isinstance(request["branch"], str) or not BRANCH.fullmatch(request["branch"]):
         raise ValueError("Invalid branch")
+    if (".." in request["branch"] or request["branch"].endswith(".")
+            or any(not part or part.startswith(".") or part.endswith(".lock")
+                   for part in request["branch"].split("/"))):
+        raise ValueError("Invalid Git ref")
     if not isinstance(request["base_sha"], str) or not SHA.fullmatch(request["base_sha"]):
         raise ValueError("Invalid base SHA")
     paths = request["allowed_files"]
@@ -33,8 +37,9 @@ def validate(request):
         raise ValueError("Invalid call budget")
     return {
         "status": "VALIDATED_NOT_AUTHORIZED",
-        "issue_snapshot": issue,
+        "issue_snapshot": dict(issue),
+        "max_seconds": request["max_seconds"], "max_calls": request["max_calls"],
         "approval_binding": {"issue_url": issue["url"], "branch": request["branch"], "base": request["base_sha"], "allowed_files": sorted(paths)},
-        "requested_test_argv_untrusted": argv,
+        "requested_test_argv_untrusted": list(argv),
         "next_gate": "Operator independently approves issue, exact files, test argv, and trusted runtime. No execution."
     }

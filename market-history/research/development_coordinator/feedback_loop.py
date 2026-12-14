@@ -1,5 +1,6 @@
 """Bounded implementation and independent review using the Phase 1.5 gates."""
 
+import hashlib
 import json
 import os
 import signal
@@ -19,6 +20,30 @@ MAX_CALLS = 6
 MAX_SECONDS = 1800
 MAX_RETRIES = 2
 CHECKPOINT = "feedback-loop.json"
+BRIDGE_GRANT = "development-bridge-grant.json"
+
+
+def bridge_digest(grant):
+    encoded = json.dumps(grant, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def verify_bridge(admin, run):
+    grant = scope.read_private_json(admin / BRIDGE_GRANT)
+    expected = dict(version=1, issue=run["issue"], branch=run["branch"], base_sha=run["base"],
+                    allowed_files=run["allowed_files"], test_argv=run["test_argv"],
+                    max_seconds=run["bridge"]["max_seconds"], max_calls=run["max_calls"])
+    if (bridge_digest(expected) != run["bridge"]["grant_sha256"]
+            or bridge_digest(grant) != run["bridge"]["grant_sha256"]
+            or run["deadline"] != run["started_at"] + expected["max_seconds"]
+            or run["test_inputs"] or run["workflow_checks"] or run["approval_profile"] != "agent"):
+        raise Stop("permission", "Bridge grant changed")
+    actual = c.verify_trusted_runtime(Path(run["worktree"]), run["base"],
+                                      [Path(scope.__file__), Path(c.__file__), Path(external_gate.__file__), Path(__file__)])
+    if actual != run["bridge"]["runtime"]:
+        raise Stop("permission", "Bridge runtime changed")
+
+
 TEST_ENV = ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LANG=C.UTF-8", "PYTHONDONTWRITEBYTECODE=1"]
 
 
@@ -108,6 +133,8 @@ def start(args):
 
 
 def validate(state, run):
+    if "bridge" in run:
+        verify_bridge(state.parent, run)
     root = Path(run["worktree"])
     if Path.cwd() != root or root != c.directory("--show-toplevel"):
         raise Stop("permission", "Resume from the original worktree root.")

@@ -20,7 +20,8 @@ def bind_approval(validated, approval):
     if approval["test_argv"] != validated["requested_test_argv_untrusted"]:
         raise ValueError("Approved test arguments differ")
     for key, ceiling in (("max_seconds", 1800), ("max_calls", 6)):
-        if type(approval[key]) is not int or not 1 <= approval[key] <= ceiling:
+        if (type(validated.get(key)) is not int or type(approval[key]) is not int
+                or not 1 <= approval[key] == validated[key] <= ceiling):
             raise ValueError("Invalid approved budget")
     # Offline comparison cannot establish operator identity; this is never an execution grant.
     return {"status": "APPROVED_OFFLINE_ONLY", "approval_binding": binding,
