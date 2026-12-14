@@ -2,6 +2,21 @@
 
 **Updated:** 2026-12-14 KST. **Scope:** historical user/assistant reports + GitHub source directly inspected this session. **Purpose:** future assistants and operators should start here rather than rediscovering architecture. This is a *living inventory*, not proof that historical tests still pass. All operational claims must be reconfirmed before production use.
 
+## Independent rerun — 2026-12-14 13:24 KST
+
+PR #18 branch `research/development-bridge-adapter-20261214`. Sparse Git checkout succeeded here. Intake 054c7527 passed 84 Coordinator-directory and 10 approval tests including the adapter. During verification 4cf96f18 and 3e3b1a45 landed. Discarded overlapping preflight approach after stale ref rejection. Kept the newer private grant implementation. Git CLI push lacked credentials, GitHub connector published with expected HEAD. Added only `MyDream2000/tests/verification/test_bridge_recovery.py` at `0f993125265d871d6bffb90e905941db142adb18` on 3e3b1a45. Local index and GitHub tree match `1af4eddea34f97c9a442698a4475c0f816d17cfd`. Test file re-fetched byte-for-byte.
+
+Python 3.12.16 / Git 2.56.1, repository root, no chmod needed for Python tests. Receipt here. **105/105 OK**, no skips. Counts below supersede earlier totals and exclude discarded work.
+
+```bash
+python3 -B -m unittest discover -s market-history/research/development_bridge  # 11
+PYTHONPATH=$PWD/market-history/research/development_coordinator python3 -B -m unittest discover -s MyDream2000/tests/verification -p test_bridge_recovery.py  # 2
+python3 -B -m unittest discover -s market-history/research/development_coordinator  # 92
+git diff --cached --check
+```
+
+New linked-worktree E2E uses real commits and Python tests with simulated roles and sandbox. First assertion failed, revision passed with one retry, four simulated calls, unchanged deadline and idempotent final resume. Separate deadline change rejected before any role or commit. Both Linux sandbox probes documented below reproduced NETLINK_ROUTE permission errors. Private inventory receipt blob 6dbf3db999f5002af1dafa9a16dcfca012a11b97 reports COMPLETED, no DB write, signature not independently verified. No live model, Vultr dispatch, release or DB access. Next live gates below still apply.
+
 ## Current verification — 2026-12-14 13:22 KST (supersedes older status below)
 
 - PR #18 remains draft. Branch `research/development-bridge-adapter-20261214`, initial HEAD `054c752703670e68dd65a42f996366877db7e44e`, PR base `3c4439de5d6c336f4780397e3032f6a41004c036`. No newer commit at intake. Initial five paths confirmed. Reference `research/coordinator-phase33-classification-fix` at `725532c26a925e7b7eaede61592cd72ca6c4cd03` diverged at `022024ff56b12453ecca9dcfff719922313dc555` (30 ahead / 4 behind at intake). Used PR-side Coordinator. No reference merge or Phase 3.3 parity claim.
