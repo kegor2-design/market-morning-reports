@@ -40,7 +40,7 @@
 - `.../feedback_loop.py` **VERIFIED-GITHUB** same branch: `MAX_CALLS=6`, `MAX_SECONDS=1800`, `MAX_RETRIES=2`, checkpoint `feedback-loop.json`.
 - `.../README.md` **VERIFIED-GITHUB** same branch: actual CLI contract, isolated runtime bootstrap, evidence gates, resume semantics.
 - `market-history/research/development_bridge/development_bridge_approval.py` **VERIFIED-GITHUB** on `research/development-bridge-adapter-20261214`, commit `c7bc38b7b1202e96059bb454349e8939d89c22ce`: offline-only binding, **not** server-side authentication.
-- **PATH DISCREPANCY:** PR #18 diff shows initial `development_bridge_adapter.py` and `test_development_bridge_adapter.py`, but assumed paths under `market-history/research/development_bridge/`, `market-history/research/`, and repository root returned 404 on direct fetch. Do **not** claim their exact location verified; inspect PR changed-file metadata/tree or checkout to establish canonical paths. This corrects the earlier state document.
+- **RESOLVED PATH:** PR #18 changed-file listing verified canonical initial adapter/test paths as `market-history/research/development_coordinator/development_bridge_adapter.py` and `market-history/research/development_coordinator/test_development_bridge_adapter.py`. Earlier guessed paths returned 404; do not repeat those guesses.
 - `market-history/research/development_bridge/PROJECT_STATE.md`: this canonical handoff on Bridge branch.
 
 ## 4. Data sources, ingestion and PIT (HISTORICAL-REPORT unless indicated)
@@ -112,3 +112,5 @@
 3. Select first unresolved work item in §8; execute only within granted authority and isolated development branch.
 4. Append exact evidence and update status **in the same work unit**; distinguish attempted/committed/tested/integrated/deployed.
 5. If a step is blocked, record the failed command/error, investigate alternate safe paths immediately, and ask user only for genuinely necessary authorization.
+
+- **2026-12-14 follow-up:** GitHub PR #18 changed-file listing verified both initial adapter paths under `development_coordinator/`. Added nine offline approval unit test definitions at `market-history/research/development_bridge/test_development_bridge_approval.py`, commit `ed33bd7aa445e45770d7b5cbbe350ca26e9bd46d`. **Tests not executed**; no trusted server approval or Coordinator dispatch. Next: inspect original adapter, harden budget bounds and independent scope, run tests in isolated checkout.
