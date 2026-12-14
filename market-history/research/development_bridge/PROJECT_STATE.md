@@ -2,6 +2,12 @@
 
 **Updated:** 2026-12-14 KST. **Scope:** historical user/assistant reports + GitHub source directly inspected this session. **Purpose:** future assistants and operators should start here rather than rediscovering architecture. This is a *living inventory*, not proof that historical tests still pass. All operational claims must be reconfirmed before production use.
 
+## Autonomous continuation — 2026-12-14 KST
+
+Existing ChatGPT automation `MyDream2000 지속 연구` (`6b1e5adae10c81919d3fbaa22b714e11`) was confirmed active on an hourly schedule and its prompt updated to include the user's current isolated research/development and GitHub-write authorization. It now checks PR #18, this state file and the private read-only Research Bridge, advances one independently verifiable task per run, records actual evidence, and avoids repeating unchanged full regressions. The previous prompt still prohibited GitHub writes and local development despite the newer authorization. No new automation slot was available (Plus limit five active), so this existing task was updated. Scheduled execution spends ChatGPT Work usage and is not an always-on server process. Next scheduled occurrence reported 2026-12-14 14:45 KST. Its future run outcome is unverified.
+
+Remaining dependency for hands-free *server development* is a dedicated, trusted outbound Vultr development runner with exact operator-owned grants, pinned code and isolated worktrees, zero-cost deterministic jobs by default, replay and revocation controls, signed receipt transport, and independently verified review. The current Research Bridge permits two read-only handlers only and must not be silently repurposed. Server installation and real dispatch have not happened. User approval covers this isolated development scope, while production and paid usage remain excluded. Latest completed Vultr proof is the user-provided 121-test and synthetic sandbox output above.
+
 ## Vultr full regression and synthetic isolation — 2026-12-14 KST
 
 Operator supplied terminal output from `mydream2000-vultr` using non-root `kegor2`. Pinned tested commit `fdfc3e8fb56061be692b14dbd4e6701cbbd6d70f`, private Git cache `/home/kegor2/mydream-verify.K47Dd5dv`, receipt/log directory `fdfc3e8fb560-_jx5__57` under that cache. The terminal showed successful SHA fetch and equality check, then:
