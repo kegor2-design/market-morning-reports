@@ -2,6 +2,14 @@
 
 **Updated:** 2026-12-14 KST. **Scope:** historical user/assistant reports + GitHub source directly inspected this session. **Purpose:** future assistants and operators should start here rather than rediscovering architecture. This is a *living inventory*, not proof that historical tests still pass. All operational claims must be reconfirmed before production use.
 
+## Server evidence review — 2026-12-14 KST
+
+PR #18 inspected at 038d0fb4, draft, no Actions runs returned for that SHA. Private Research Bridge status reported POLL_COMPLETED at 13:31:42 KST, two previously completed requests, zero processed this cycle, zero model calls. Development Coordinator reported BLOCKED_MISSING_EXACT_APPROVAL_SCOPE. This is Worker-reported evidence, not direct host access. The approved research protocol permits inventory and price coverage only. No development dispatch via PRs, comments or research requests.
+
+Read-only Python check of both stored request/result pairs using jsonschema, hashlib and cryptography Ed25519 with repository public key: 2/2 matched schema, canonical request and approval digests, actual request commits, job IDs, signatures, result and code-list digests, zero handler network/model calls and all four false flags. No independent host binary, current deployment or key provenance attestation. No new request issued.
+
+Private baseline report describes a local candidate distinct from PR #18. Recheck host checkout and pinned runtime before integration. Requires a trusted development runner, independently verified Issue, operator-installed exact scope and grant, and enforced spending boundary for live model calls. Existing no-model handlers cannot test new code. Preserve read-only research transport. No server change or release.
+
 ## Independent rerun — 2026-12-14 13:24 KST
 
 PR #18 branch `research/development-bridge-adapter-20261214`. Sparse Git checkout succeeded here. Intake 054c7527 passed 84 Coordinator-directory and 10 approval tests including the adapter. During verification 4cf96f18 and 3e3b1a45 landed. Discarded overlapping preflight approach after stale ref rejection. Kept the newer private grant implementation. Git CLI push lacked credentials, GitHub connector published with expected HEAD. Added only `MyDream2000/tests/verification/test_bridge_recovery.py` at `0f993125265d871d6bffb90e905941db142adb18` on 3e3b1a45. Local index and GitHub tree match `1af4eddea34f97c9a442698a4475c0f816d17cfd`. Test file re-fetched byte-for-byte.
