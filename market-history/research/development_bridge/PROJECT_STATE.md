@@ -2,6 +2,38 @@
 
 **Updated:** 2026-12-14 KST. **Scope:** historical user/assistant reports + GitHub source directly inspected this session. **Purpose:** future assistants and operators should start here rather than rediscovering architecture. This is a *living inventory*, not proof that historical tests still pass. All operational claims must be reconfirmed before production use.
 
+## Isolated candidate verification — 2026-12-14 KST
+
+PR #18, research/development-bridge-adapter-20261214, baseline eb49953a404a4839ef0881c70dba8e491ceceb3c, code 4bb9d67fbc7e0cfd69649d7f001e5b94fde8125d, tested tree 4ca9347ee386c29e33e242faac4f3dd44bac8e09.
+Added MyDream2000/tests/verification/test_candidate_check.py and market-history/research/development_coordinator/candidate_check.py. Development permission covers isolated R&D only. No live trading, operational DB, production deployment or extra payments. No standing server grant, polling, push, installation or automatic review approval in this module.
+
+Local Linux Python 3.12.16 isolated Git fixtures, 112/112 OK. Commands from root with both verification files present:
+
+```bash
+python3 -B -m unittest discover -s market-history/research/development_coordinator  # 92
+python3 -B -m unittest discover -s market-history/research/development_bridge  # 11
+PYTHONPATH=$PWD/market-history/research/development_coordinator python3 -B -m unittest discover -s MyDream2000/tests/verification  # 9
+git diff --cached --check
+```
+
+Seven new tests exercise one-shot success, replay denial, approval drift/expiry, file permissions, extra path, missing sandbox, failing assertion and revoked scope. Actual Git and Python tests with simulated sandbox. No proof of live isolation. No database dependencies. Sparse checkout initially omitted the two earlier recovery tests, restored before final discovery.
+
+### Operator pilot contract (not deployed)
+
+Use a dedicated unprivileged offline test account, trusted Git config and clean environment, no production mounts or credentials. Review and provision a private mode 0700 runtime outside all worktrees with candidate_check.py from the code commit and the four Coordinator modules matching the approved base, no writable imports. Verify wrapper provenance independently before launch. Prepare a dedicated registered research linked checkout at the approved direct child of base. No model checkpoint. Independently verify Issue and changes. In its private Git admin directory provision agent-development-scope.json as in section 6, with exact changed paths. Separate candidate-check.json contains only issue_url, branch, base, head, test (one unchanged tracked universal_agent/tests/test_*.py path relative to repo root), expires_at (integer Unix time within one hour). Never derive authorization automatically from candidate data.
+
+From that approved checkout only, with trusted absolute RUNTIME and ADMIN variables:
+
+```bash
+chmod 700 "$RUNTIME"
+chmod 600 "$ADMIN/agent-development-scope.json" "$ADMIN/candidate-check.json"
+python3 -I -B -S "$RUNTIME/candidate_check.py" --check
+# Only after checking preflight, isolation, and resource limits
+python3 -I -B -S "$RUNTIME/candidate_check.py" --test
+```
+
+Requires working Codex CLI sandbox only, no model calls. Fixed unittest discovery, no caller argv. Only changed files and one test copied. Unsupported dependencies fail closed. Five-minute test cap or earlier expiry. Inspect private development-coordinator/candidate-HEADSHA.json for evidence. One attempt per head per worktree, no cross-worktree ledger. Interrupted attempts require operator inspection. TESTED_NOT_REVIEWED is process evidence only, candidate code may influence test output. No independent review or release. Revoke by withdrawing private grant before further launches. Live pilot still requires trusted host provisioning, sandbox checks and independent review. No worker changes.
+
 ## Server evidence review — 2026-12-14 KST
 
 PR #18 inspected at 038d0fb4, draft, no Actions runs returned for that SHA. Private Research Bridge status reported POLL_COMPLETED at 13:31:42 KST, two previously completed requests, zero processed this cycle, zero model calls. Development Coordinator reported BLOCKED_MISSING_EXACT_APPROVAL_SCOPE. This is Worker-reported evidence, not direct host access. The approved research protocol permits inventory and price coverage only. No development dispatch via PRs, comments or research requests.
