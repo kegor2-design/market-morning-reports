@@ -1,38 +1,114 @@
-# MyDream2000 / Market Morning Reports — Development Bridge state
+# MyDream2000 / Market Morning Reports — Master Project State and Handoff
 
-Last updated: 2026-12-14 KST. This file is the handoff index, not proof of live execution.
+**Updated:** 2026-12-14 KST. **Scope:** historical user/assistant reports + GitHub source directly inspected this session. **Purpose:** future assistants and operators should start here rather than rediscovering architecture. This is a *living inventory*, not proof that historical tests still pass. All operational claims must be reconfirmed before production use.
 
-## Goal and boundaries
-User supplies a development objective; an isolated worker invokes the existing Development Coordinator to edit, test, review, recover, and report via GitHub. **Do not** modify production trading, merge automatically, bypass local operator approval, or treat GitHub access as Vultr execution permission. Research Bridge remains read-only.
+## 0. Read first: truth and evidence rules
+- **VERIFIED-GITHUB:** directly fetched file, PR or commit in current investigation. **HISTORICAL-REPORT:** prior chat/phase report, not rerun now. **UNVERIFIED:** needs live inspection. **BLOCKED:** known failed gate. **PLANNED:** not implemented.
+- Code committed ≠ tests executed ≠ component integration ≠ Vultr deployment ≠ production readiness.
+- Do not silently carry a PASS from one branch/date to another. Store test command, branch, HEAD, environment, input hashes, count and artifact path with each new result.
+- **Never** edit production trading, databases, credentials, operational cron, or merge/push a release without separate explicit authority. Research Bridge remains read-only. GitHub write access does not authorize execution on Vultr.
+- Preserve point-in-time (PIT/as-of) integrity: no present-day constituents, asset classifications or retrospectively filtered universe used as historical knowledge.
+- Do not paste private secrets, tokens, private database content, or credentials into GitHub issues, commits or model prompts.
 
-## Verified repository map
-- Repository: `kegor2-design/market-morning-reports`.
-- Development Bridge branch: `research/development-bridge-adapter-20261214`; draft PR #18: https://github.com/kegor2-design/market-morning-reports/pull/18.
-- Bridge files: `market-history/research/development_bridge/development_bridge_adapter.py`, `test_development_bridge_adapter.py`, `development_bridge_approval.py`.
-- Coordinator reference branch **with confirmed source files**: `research/coordinator-phase33-classification-fix`. The previous `research/development-coordinator-agent-bridge-20261126` lookup of `feedback_loop.py` returned 404; do not repeat that lookup without checking branch content.
-- Coordinator paths on reference branch: `market-history/research/development_coordinator/coordinator.py`, `agent_scope.py`, `feedback_loop.py`, `README.md`.
-- Coordinator `coordinator.py`: clean isolated worktree and pinned HEAD validation; issue-to-task handoff. `agent_scope.py`: private operator-owned approval file `agent-development-scope.json`, exact issue/branch/base/files scope, 0600 permissions. Self-development uses a separate approval profile and scope. `feedback_loop.py`: bounded retries and checkpoints.
-- The reference Coordinator branch and Bridge branch may differ: **verify ancestry, compatibility, and file presence before integration**. Do not assume the reference code is already on PR #18's branch.
+## 1. Product goals and components
+1. **MyDream2000:** KRX intraday ranking/momentum/turnover research and eventual trading, with market regime controls, execution risk, post-trade analysis, and ML training.
+2. **MarketMorningPublisher (MMP):** pre-market and after-close market briefs; six-state market regime / MI, quality gates, publishing.
+3. **Regime190:** ~190 indicator long-horizon market regime, drawdown warning and recovery research, strict historical PIT.
+4. **Universal Research Agent:** goal → evidence discovery → dependency/task planning → bounded Codex work → collection → independent verification → atomic checkpoint → resume/report.
+5. **Development Coordinator:** operator-scoped local code change, tests, independent reviewer, evidence/receipt gates, checkpoint/retry, READY_FOR_PR.
+6. **GitHub Research Bridge / Vultr Worker:** GitHub-based research request/result transport; research operations deliberately read-only. **Separate Development Bridge** is needed for development dispatch.
+7. **Development Bridge:** validate request, independently authenticate approval, deliver exact bounded handoff to trusted Coordinator runtime, return evidence and PR status. This is **not yet integrated/deployed**.
 
-## Confirmed completed
-- GitHub PR #18 created as open draft with initial offline request validator and seven test *definitions*.
-- Bridge request validator returns `VALIDATED_NOT_AUTHORIZED`; it never executes code.
-- `development_bridge_approval.py` committed on Bridge branch, commit `c7bc38b7b1202e96059bb454349e8939d89c22ce`, and fetched again from GitHub. Returns `APPROVED_OFFLINE_ONLY`; it does **not** authenticate a real operator or grant server execution.
-- Coordinator reference source and README fetched and inspected through GitHub.
+## 2. Environment and locations (historical; verify live)
+- Vultr host reported as `mydream2000-vultr`, Ubuntu 24.04, Python 3.12 venv `stock_env`, PostgreSQL 16, Streamlit port 8501, timezone Asia/Seoul. Earlier GCP hosts were migrated to Vultr.
+- Production paths reported: `/home/kegor2/MyDream2000`, `/home/kegor2/MyDream2000_US`, `/home/kegor2/MarketMorningPublisher`. Research checkout `/home/kegor2/market-morning-reports`; sandbox `/home/kegor2/MyDream2000_codex_sandbox`. Archive block storage `/mnt/mydream_archive`.
+- GitHub repo: `kegor2-design/market-morning-reports` (research code under `market-history/research/`). Operational repo checkout and MMP repo must **not** be assumed to share HEAD.
+- Local Coordinator requires Linux, Python >=3.10, Git, GNU diff, Codex CLI, Linux sandbox, existing ChatGPT login for live role execution; read-only health does not need model access. GitHub connector cannot by itself launch a server shell.
+- Historical operational schedule: 08:40 start; 09:00–14:50 session; 15:20 guard; 16:00 post-trade; MMP cron 07:20/16:20/08:55. **Do not change based on this historical note.**
+- Private local evidence: linked worktree Git administration directory approval files, `development-coordinator/feedback-loop.json` checkpoint; separate durable mode-0700 evidence directory recommended for host-restart recovery.
 
-## Not verified / outstanding
-- No confirmed test execution for the new approval module or combined Bridge.
-- No confirmed Coordinator dispatch integration, Vultr Worker deployment, live automatic development, or end-to-end test.
-- No authenticated approval handoff: a caller-supplied `approved: true` is **not** an authorization credential; trusted operator-owned scope must be checked independently.
-- No verified production changes; keep production untouched.
+## 3. Source inventory: reported locations and responsibility
+### MyDream2000 production modules (HISTORICAL-REPORT; individual absolute file paths not verified)
+- `ranking_collector.py`: REST ranking; `ws_sub_manager.py`: live subscriptions; `aggregator.py`: tick/order book aggregation; `engine_main.py`: trading engine; `post_trade_runner.py`: after-market analysis; `dashboard.py`: Streamlit; `breadth_collector.py`: breadth; `regime_evaluator.py`: regime; `us_futures_collector.py`: US futures shadow; `ai_auto_trainer.py`: ML trainer.
+- Historical strategy tag `v0405_TIMINGFIX_V5`, top-N 25, max WS symbols 8, WS poll 2 s; market/entry/exit branches exist in prior reports. **No current trading logic, safety, or performance verified here.**
 
-## Next actions, in order
-1. Inspect complete Coordinator README, CLI and scope contract from reference branch. Compare Bridge branch contents and git ancestry.
-2. Add regression tests for approval mismatches, malicious arguments, scope widening, budget widening, and absent trusted approval. Fix approval implementation as required; never execute untrusted argv.
-3. Implement a non-executing handoff/manifest format that a separately trusted worker can validate against an operator-owned local scope; avoid granting authority through GitHub issue body.
-4. Run tests in a clean isolated checkout and record exact commands, commit, pass/fail counts, and evidence.
-5. Update draft PR #18 with tests/evidence. Only after explicit server-side authorization, test isolated Vultr Worker dispatch; do not touch live trading.
-6. After **each meaningful development/test milestone**, update this Markdown file: verified facts, changed paths/commits, test evidence, blockers, next action. Never label unrun tests PASS.
+### Research source (HISTORICAL-REPORT except specifically fetched files)
+- `market-history/research/universal_agent/`: bounded agent and tests.
+- `market-history/research/regime190/`: Regime190 indicator research.
+- `market-history/research/development_coordinator/coordinator.py` **VERIFIED-GITHUB** on `research/coordinator-phase33-classification-fix`: clean research worktree and pinned HEAD checks, Issue task packet, local Coordinator commands.
+- `.../agent_scope.py` **VERIFIED-GITHUB** same branch: `agent-development-scope.json` with exact issue URL, branch, base SHA, allowed files; private operator-owned regular file mode 0600; self-development has separate `coordinator-self-development-scope.json` and allowlist.
+- `.../feedback_loop.py` **VERIFIED-GITHUB** same branch: `MAX_CALLS=6`, `MAX_SECONDS=1800`, `MAX_RETRIES=2`, checkpoint `feedback-loop.json`.
+- `.../README.md` **VERIFIED-GITHUB** same branch: actual CLI contract, isolated runtime bootstrap, evidence gates, resume semantics.
+- `market-history/research/development_bridge/development_bridge_approval.py` **VERIFIED-GITHUB** on `research/development-bridge-adapter-20261214`, commit `c7bc38b7b1202e96059bb454349e8939d89c22ce`: offline-only binding, **not** server-side authentication.
+- **PATH DISCREPANCY:** PR #18 diff shows initial `development_bridge_adapter.py` and `test_development_bridge_adapter.py`, but assumed paths under `market-history/research/development_bridge/`, `market-history/research/`, and repository root returned 404 on direct fetch. Do **not** claim their exact location verified; inspect PR changed-file metadata/tree or checkout to establish canonical paths. This corrects the earlier state document.
+- `market-history/research/development_bridge/PROJECT_STATE.md`: this canonical handoff on Bridge branch.
 
-## Status semantics
-`IMPLEMENTED` = committed code; `TESTED` = test command executed with result; `INTEGRATED` = real component handoff observed; `DEPLOYED` = server deployment verified. Each status requires evidence. Current overall state: **IMPLEMENTED (partial); not TESTED/INTEGRATED/DEPLOYED**.
+## 4. Data sources, ingestion and PIT (HISTORICAL-REPORT unless indicated)
+- KRX / Korean market ranks, quotes, breadth, intraday trades/order book; KIS REST and WebSocket. Supplemental KIS ~3-minute collection: VI, program-by-stock/member, bulk trade ranking, quote balance, expected price/trade trends, short-sale data.
+- Macro/market: FRED vintages, ECOS, Yahoo, KRX, public disclosures, exchange rates, US futures, SOX, long yields, oil, foreign spot/futures, breadth and semiconductor relative strength. Provenance and publication timestamp must be recorded per observation.
+- Historical DB table families: `ranking_rest_*`, `second_data`, `five_sec_data`, `orderbook_l1`, `depth_snapshot`, `trade_signal`, `paper_trade`, `signal_feature_live`, `ai_candidate_outcome`, `market_breadth_*`, `market_regime`, `us_futures_snapshot`, `event_shadow_snapshot`, `kis_supplemental_snapshot`, `market_rates_snapshot`. Archive/history tables separately; schema and counts need fresh SQL inspection.
+- Reported September storage: trading DB ~57 GB, archive block storage +80 GB; old `second_history` ~3.72m and `five_sec_history` ~1.33m rows removed. **Not a current storage audit.**
+- Regime190 2026-10 historical audits differed by phase: 71 secured/21 incomplete/98 missing, and a separate 58 partial/21 source-only/111 unverified accounting. These are **different snapshots/methods**, not one reconciled current status. PIT eligibility and backtests were blocked in earlier reports.
+- Known PIT blocker: Phase 3B `EXTRACT_QUERY` required >=300 cumulative rows across 2017–2026, leaking future survivorship into past candidate selection. Current 133 ETP labels among 300 sampled assets do not establish historical classifications. Phase 5A `PIT_UNVERIFIED`; Phase 5B prohibited pending proof.
+- Reported 2026-12-12 Phase 5A isolated worktree `/home/kegor2/market-morning-reports-chart-phase5a-pit-universe`, branch `research/chart-phase5a-pit-universe-20261212`, base `b1d4d3247ae5838d5a62e6ae861ec0af0956b36d`. `backtest_ro` catalog connection failed with OperationalError; no PIT repair committed in that attempt.
+- Research Bridge historical 2026-12-13 signed result `results/p0_asset_inventory_20261213.json`, commit `79b9b55a95f3553eb0386874d3145ee84839bc5d`: 25 chart-pattern components, zero model calls, zero validated strategies; unattended recurrence **not verified**.
+- Research jobs reported: `p0_asset_inventory_20261213`, `p0_price_coverage_20261213_01`; result handler 2/2 in prior report. Fixture restoration 14/14 verified, 12 restored, idempotent; full regression remained pending. No inference of live worker status from these historical receipts.
+- Data collection validation required: source URL/API, instrument ID, event vs ingestion vs availability timestamp, timezone, historical constituent/classification source, content hash, revision/vintage, coverage/missingness, rate-limit/error classification, backfill provenance, as-of join tests, leakage tests. **These are required fields, not proof all pipelines implement them.**
+
+## 5. Test and phase history (historical reports, not rerun on this branch)
+| Date / phase | Reported result | Qualification |
+| --- | --- | --- |
+| 2026-11-25 Coordinator Phase 1, PR #2 | 15/15, health smoke PASS | Historical, commit `5a808f45` |
+| 2026-11-25 Phase 1.5, PR #3 | 31/31, real Codex E2E PASS | Historical, commit `f14842f7` |
+| 2026-11-27 Phase 2, PR #5 | UA 216/216, Regime190 55/55, READY_FOR_PR | Historical, commit `6fa877d` |
+| 2026-11-28 Phase 3.1, PR #13 | 344/344: UA 217, Regime190 55, Coordinator 72; external gate VERIFIED | Historical, HEAD `81987cc` |
+| 2026-11-28/12-01 Phase 3.2B | BASE 349/349, HEAD 350/350; Coordinator 77/77 | Historical after missing CSV restoration; not current |
+| 2026-12-13 latest reported local baseline | UA 313/313 and Coordinator 77/77 PASS | Historical, baseline `4e6a08872cfe6af25b2a376c3bce60fa1aca9620` |
+| 2026-12-13 regression fixture | 14/14 fixture hashes, 12 restored | Full UA/Regime190 regression **pending** |
+| 2026-12-14 Development Bridge PR #18 | initial 7 test definitions, no executed receipt confirmed | **NOT TESTED** |
+| 2026-12-14 Bridge approval module | committed and fetched; no executed receipt confirmed | **NOT TESTED** |
+
+- Prior Phase 3.2B root cause: missing Naver KOSPI/KOSDAQ CSV fixtures, cascading Universal Agent errors; regression restored only after trusted inputs repaired. Do not misclassify missing data as code regression.
+- Phase 3.3 self-development environment recovery was reported permission-blocked before later branch work. Branches include `research/coordinator-phase33-environment-recovery-20261129`, `research/coordinator-phase33-repair-20261129`, `research/coordinator-phase33-classification-fix`. The latest deployed Coordinator version is **unknown**.
+- Earlier realistic execution backtest reported -0.3124% vs paper -0.0927% (historical June example), showing slippage/execution assumptions matter; not a live profitability claim.
+- MMP earlier reported version `1.6.9.26.40`, strict episode 1651, quality 1645, replay 10/10 PASS, outcome accuracy 0.556 over 9 outcomes. Small sample and dated snapshot; no current publishing verification.
+- Some historical test totals differ across branches and dates. Never add them together or treat them as a single present-day suite.
+
+## 6. Coordinator security/execution contract (directly read README)
+- The Coordinator consumes a **local** sanitized Issue JSON snapshot with `url,state,title,body`, a dedicated clean `research/...` linked worktree, exact initial commit SHA, operator-approved paths and test command.
+- Ordinary Agent scope: only existing tracked Python files under `market-history/research/universal_agent/` and immediate `tests/`. Private scope is in linked worktree Git admin, not a GitHub issue.
+- Self-development is opt-in `--approval-profile coordinator-self-development`; trusted baseline `agent_scope.py`, `coordinator.py`, `feedback_loop.py`, `external_regression_gate.py` in private mode-0700 directory; Python `-I -B -S`; ownership/link/permission and baseline blob checks.
+- Read-only test sandbox, no network, immutable operator-selected argv and input grant, separate implementer and reviewer, evidence receipts. Review outcomes `accept/revise/block/unverified`; `READY_FOR_PR` is **not** GitHub PR publication.
+- Default loop deadline 900 seconds, hard cap 1800; max six role invocations, initial implementation + two revisions. Resume from same worktree using `loop-resume` and private checkpoint. Role/test uncertainty may consume remaining budget; do not reset budgets on retry.
+- Local health: `python3 market-history/research/development_coordinator/coordinator.py health`. Local feedback loop invocation and test-input examples are in verified Coordinator README on reference branch.
+- **Security defect to address before server integration:** current Bridge `bind_approval` accepts a caller-provided approval dict with booleans; it cannot prove who approved it. It also only checks budgets are positive, not that they are <= requested/approved maximum. Treat its `APPROVED_OFFLINE_ONLY` status as untrusted metadata, never as an execution grant.
+
+## 7. Development Bridge exact status and blockers
+- Branch `research/development-bridge-adapter-20261214`; PR #18 draft: https://github.com/kegor2-design/market-morning-reports/pull/18.
+- Original offline validator returns `VALIDATED_NOT_AUTHORIZED`, checks issue URL/state, research branch, base SHA, scoped Agent files, argv syntax, 1..1800 seconds and 1..6 calls. The arbitrary argv is **untrusted and not executable**.
+- Approval module commit `c7bc38b7b1202e96059bb454349e8939d89c22ce` is fetched; master document originally committed `0f022bce5ca4db661846b767d4879bbfdae26ba3`.
+- Coordinator source found on **different branch** `research/coordinator-phase33-classification-fix`. Prior 404 on `research/development-coordinator-agent-bridge-20261126` was branch/path-specific, not proof source absent.
+- No authenticated local scope generation, Coordinator dispatch integration, executed approval tests, server worker deployment or end-to-end result confirmed.
+- **Blocker:** canonical paths of initial PR adapter/test need verification; current guessed paths returned 404. **Blocker:** determine bridge vs Coordinator ancestry and trusted baseline before integrating.
+- Avoid changing Research Bridge to allow write operations; create a separately gated development path.
+
+## 8. Work plan with acceptance evidence
+1. **Inventory:** resolve exact PR #18 changed paths and branch ancestry, check Coordinator availability in target branch. Evidence: GitHub path/ref/blob SHA.
+2. **Harden approval:** require trusted out-of-band operator-owned local scope, exact Issue/branch/base/allowed-files/argv/time/calls; reject widening, command injection, untrusted approval flags. Evidence: negative regression tests with commands and counts.
+3. **Bridge manifest:** signed or otherwise authenticated immutable request and result envelope with request ID, issue, base, scoped files, runtime attestation, deadline, provenance, receipts and hashes; **no code execution in GitHub issue body**.
+4. **Trusted dispatch:** separately installed, explicitly approved Worker checks local private scope, trusted runtime, clean isolated worktree and input hashes, then invokes Coordinator with frozen arguments; no production DB/network.
+5. **E2E:** synthetic issue → handoff → Codex edit → sandbox tests → independent review → checkpoint/resume → GitHub result/PR. Validate failure cases: bad approval, changed base, changed argv, missing fixture, interrupted run, denied permission, timeout, partial commit.
+6. **Release:** operator review; draft PR remains unmerged until explicit decision. Record deploy host/branch/SHA, exact commands, test receipts and rollback plan.
+7. **Regime190 PIT:** independent blocker track: catalog access, historical universe/ETP classification, as-of filtering, then leakage tests and backtests. Do not mark Phase 5B ready until Phase 5A proven.
+8. **Ongoing operations:** after each meaningful change update this document with timestamp, branch, HEAD, changed files, exact test commands and outcomes, data provenance, blocker and next action.
+
+## 9. Milestone log
+- **2026-12-14:** GitHub PR #18 confirmed open/draft; initial offline validator and seven tests in PR diff. New approval module committed `c7bc38b7...` and fetched. Coordinator `coordinator.py`, `agent_scope.py`, `feedback_loop.py`, `README.md` fetched from `research/coordinator-phase33-classification-fix`. Initial state document commit `0f022bce...`.
+- **2026-12-14 (this revision):** expanded handoff to cover production, MMP, Regime190, Universal Agent, Coordinator, research/development bridges, environment, source map, historical test evidence, data provenance, PIT blockers and next steps. Corrected unverified initial adapter/test paths. **No new test run or Vultr deployment is claimed.**
+
+## 10. Resume protocol for next assistant/session
+1. Read this file first from Bridge branch; inspect its commit/date.
+2. Compare against PR #18, newer GitHub branches and trusted server receipts. Never overwrite newer evidence with old chat claims.
+3. Select first unresolved work item in §8; execute only within granted authority and isolated development branch.
+4. Append exact evidence and update status **in the same work unit**; distinguish attempted/committed/tested/integrated/deployed.
+5. If a step is blocked, record the failed command/error, investigate alternate safe paths immediately, and ask user only for genuinely necessary authorization.
