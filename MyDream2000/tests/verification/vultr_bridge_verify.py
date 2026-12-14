@@ -16,6 +16,8 @@ VERIFY = "MyDream2000/tests/verification"
 FILES = (
     "MyDream2000/tests/verification/test_bridge_recovery.py",
     "MyDream2000/tests/verification/test_candidate_check.py",
+    "MyDream2000/tests/verification/test_vultr_receipt_audit.py",
+    "MyDream2000/tests/verification/vultr_receipt_audit.py",
     "MyDream2000/tests/verification/vultr_candidate_smoke.py",
     "market-history/research/development_bridge/development_bridge_approval.py",
     "market-history/research/development_bridge/test_development_bridge_approval.py",
@@ -89,7 +91,7 @@ def main():
         save()
         # Use the same pinned test directories and verbose result parser as the Coordinator.
         for label, folder, expected in (("coordinator", DC, 92), ("approval", DB, 11),
-                                        ("verification", VERIFY, 18)):
+                                        ("verification", VERIFY, 23)):
             report["suites"][label] = {"status": "PENDING"}
             save()
             out = execute(label, ["-c", f"import sys,runpy; sys.path.insert(0,{str(work / DC)!r}); "
