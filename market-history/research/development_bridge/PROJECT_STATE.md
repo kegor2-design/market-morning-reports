@@ -2,6 +2,50 @@
 
 **Updated:** 2026-12-14 KST. **Scope:** historical user/assistant reports + GitHub source directly inspected this session. **Purpose:** future assistants and operators should start here rather than rediscovering architecture. This is a *living inventory*, not proof that historical tests still pass. All operational claims must be reconfirmed before production use.
 
+## Current checkpoint — 2026-12-14 KST
+
+PR #18 draft, `research/development-bridge-adapter-20261214`. Pilot record `871a8b99`, hardening `fc2e8cb2f1de96abc4ea5030291d8de285011e42`, reusable verifier `fdfc3e8fb56061be692b14dbd4e6701cbbd6d70f`. **Latest code tested locally. Vultr confirmed only for the earlier d66f5741 pilot.** No continuous service, remote job submission, independent approval, merge or production deployment. No model used by these test programs. No database connection or schema change.
+
+- In `market-history/research/development_coordinator/`, bridge_handoff.py writes an exclusive private lease alongside the staged checkpoint. feedback_loop.py checks immutable timing, run identity, grant and per-call reservations. coordinator.py separates standalone actions from staged runs. candidate_check.py rejects a model-granted worktree. A lost checkpoint or interrupted reservation requires inspection. Use a fresh linked worktree for new runs. Do not migrate old staged grants or delete markers to retry. The boundary assumes a trusted account and Git administration directory. No protection against same-user rewrites of all state, cross-clone replay or revocation inside an active process.
+- In `MyDream2000/tests/verification/`, test_bridge_recovery.py and test_candidate_check.py add nine regressions. Local Linux Python 3.12.16 with Git 2.56.1, pinned source subset, **92 + 11 + 18 = 121 passed** with no skips. One test initially supplied a positional evidence argument as a flag. Corrected that fixture and reran the verification suite. Simulated roles and sandbox in unit tests. No UA/Regime190 full regression.
+- Local commands from the repository root:
+
+```bash
+umask 077
+python3 -B -m unittest discover -s market-history/research/development_coordinator
+python3 -B -m unittest discover -s market-history/research/development_bridge
+PYTHONPATH=$PWD/market-history/research/development_coordinator python3 -B -m unittest discover -s MyDream2000/tests/verification
+git diff --cached --check
+```
+
+### Vultr verification command
+
+Use Bash as the same unprivileged research user with trusted Git, Python and sandbox CLI. The command creates a private development cache in the home directory. Only operator-pinned code is run. No cron, server service, push, payments, DB or production files. The exact revision below includes the verifier. Later documentation-only commits need no retest.
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  test "$(id -u)" -ne 0
+  command -v codex
+  dir=$(mktemp -d "$HOME/mydream-verify.XXXXXXXX")
+  chmod 700 "$dir"
+  cd "$dir"
+  echo "$dir"
+  sha=fdfc3e8fb56061be692b14dbd4e6701cbbd6d70f
+  git init --bare -q
+  git remote add origin https://github.com/kegor2-design/market-morning-reports.git
+  git fetch -q --depth=1 --filter=blob:none origin "$sha"
+  test "$(git rev-parse FETCH_HEAD)" = "$sha"
+  git archive "$sha" MyDream2000/tests/verification market-history/research/{development_bridge,development_coordinator} >/dev/null
+  git show "$sha:MyDream2000/tests/verification/vultr_bridge_verify.py" | python3 -I -B -S - "$sha"
+)
+```
+
+The verifier `MyDream2000/tests/verification/vultr_bridge_verify.py` reads 17 pinned Python blobs, invokes three fixed suites, checks the verbose results with the existing external_regression_gate parser, then runs the actual sandbox pilot. Local bare Git replica from identical Python files reproduced 121 passing tests. The actual local sandbox probe then returned SANDBOX_PROBE_FAILED (exit 1), receipt pilot BLOCKED. The earlier kernel probe reported NETLINK_ROUTE permission denied. Never bypass the failed sandbox. On Vultr require all three expected counts and final `BRIDGE_REGRESSION_PASS` with the correct SHA and `SYNTHETIC_PILOT_PASS REPLAY_DENIED`. Short status lines suffice. Keep private logs on the host.
+
+For an intentional repeat, enter the same private cache, use `umask 077`, set the same full SHA and repeat the final git show pipeline. Each invocation saves separate private logs and an unsigned receipt.json under the printed EVIDENCE directory. Pending or blocked evidence cannot establish success. Remove only this dedicated cache to undo installation after retaining required evidence. Next gate is independently authenticated receipt delivery and reviewed, isolated development jobs. Keep private research transport read-only. No model selection or credit purchase configured.
+
 ## Vultr synthetic pilot result — 2026-12-14 KST
 
 PR #18, `research/development-bridge-adapter-20261214`, tested commit `d66f574128f31d576cbc2dc15437ce827ebbe313`. **PASS for this synthetic candidate only**, based on operator-provided Vultr terminal output. No direct shell observation, host attestation or signed receipt. This supersedes the earlier pending pilot. The operator used a non-root account, umask 077, a fresh 0700 temporary directory with exit cleanup, shallow Git fetch with the full SHA, FETCH_HEAD equality and git archive of only the Coordinator and pilot. Command and observed lines:
