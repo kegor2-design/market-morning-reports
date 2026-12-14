@@ -2,6 +2,10 @@
 
 **Updated:** 2026-12-14 KST. **Scope:** historical user/assistant reports + GitHub source directly inspected this session. **Purpose:** future assistants and operators should start here rather than rediscovering architecture. This is a *living inventory*, not proof that historical tests still pass. All operational claims must be reconfirmed before production use.
 
+## Vultr pilot preparation — 2026-12-14 KST
+
+Added MyDream2000/tests/verification/vultr_candidate_smoke.py on PR #18 after 92353d3e. From pinned checkout as unprivileged research user with trusted PATH, run `umask 077` then `python3 -I -B -S MyDream2000/tests/verification/vultr_candidate_smoke.py`. Synthetic temporary repository only, dummy Issue, no remote registration or permanent grants. Local permission rejection and preflight succeeded, actual sandbox returned SANDBOX_PROBE_FAILED. No Vultr execution. Only SYNTHETIC_PILOT_PASS REPLAY_DENIED counts for this pilot. Next verify on isolated Vultr account, review evidence, then separately provision persistent development-only runtime with narrow grants, revocation and signed receipts. No automatic promotion or production changes.
+
 ## Isolated candidate verification — 2026-12-14 KST
 
 PR #18, research/development-bridge-adapter-20261214, baseline eb49953a404a4839ef0881c70dba8e491ceceb3c, code 4bb9d67fbc7e0cfd69649d7f001e5b94fde8125d, tested tree 4ca9347ee386c29e33e242faac4f3dd44bac8e09.
