@@ -1,5 +1,10 @@
 # MyDream2000 / Market Morning Reports — Master Project State and Handoff
 
+## Vultr 126-test attempt blocked by partial Git fetch — 2026-12-15 KST
+
+Operator executed the pinned `083292dc42f0e1b8f891fc9da03485bc1d7ff609` verifier from private bare cache `/home/kegor2/mydream-verify.rWXzQJd8`; output `EVIDENCE 083292dc42f0-i7nnsl6j`, then `warning: lazy fetching disabled` and missing promisor blob `63638371068d5fd19ceedb1550b7a539e284903d` for `MyDream2000/tests/verification/test_bridge_recovery.py`. **No test suite executed, no PASS.** Root cause: the suggested operator command used `git fetch --filter=blob:none`, while the verifier deliberately sets `GIT_NO_LAZY_FETCH=1` before reading its 19 pinned source blobs; a bare partial fetch cannot satisfy that invariant. This was an error in the supplied command, not a failing Coordinator test. Keep the failed private cache/evidence as-is. Recovery: create a NEW private owner-only bare cache and fetch the same exact SHA without a blob filter; verify `git cat-file -e SHA:.../test_bridge_recovery.py` before running the pinned verifier. No production checkout, DB, cron, payment or model call involved. Latest server test state remains unverified pending full fetch and rerun.
+
+
 ## Server checkout inventory and local regression — 2026-12-15 KST
 
 Operator supplied read-only terminal inventory from `mydream2000-vultr`:
