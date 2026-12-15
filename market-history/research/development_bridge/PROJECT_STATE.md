@@ -1,5 +1,26 @@
 # MyDream2000 / Market Morning Reports — Master Project State and Handoff
 
+## Server checkout inventory and local regression — 2026-12-15 KST
+
+Operator supplied read-only terminal inventory from `mydream2000-vultr`:
+
+- `/home/kegor2/MyDream2000`: branch `production`, HEAD `f7ea57e0a6a21d047a3cb494dbdd153dd48b407b`, many modified, deleted and untracked files. Remote `git@github-mydream2000:kegor2-design/my-dream2000-project.git`. This is an operational checkout; never use it for Bridge tests, staging or cleanup.
+- `/home/kegor2/MarketMorningPublisher`: branch `main`, HEAD `ec273875f69ac9e36c7ac2c7e50413a170af474f`, many modified and deleted files (output truncated at 40 status lines). Remote `git@github-market-morning:kegor2-design/market-morning-reports.git`. Treat as an operational checkout; no action taken.
+- `/home/kegor2/market-morning-reports-phase33-classification-fix`: `DIRECTORY_MISSING`. The previously reported Phase 3.3 worktree path is stale. GitHub branch history does not establish a present server checkout.
+
+The earlier private test cache `/home/kegor2/mydream-verify.K47Dd5dv` was reported by operator for commit `fdfc3e8fb56061be692b14dbd4e6701cbbd6d70f`; this inventory did not inspect its current presence or contents. No SSH/server tool was available to this ChatGPT execution environment; no new server command was run by the assistant.
+
+GitHub PR #18 remains open/draft at `083292dc42f0e1b8f891fc9da03485bc1d7ff609` (25 commits, 16 changed paths). In local isolated workspace `/workspace/scratch/31186ccc3677/stage`, Git blob SHA of eight important source/test files (`coordinator.py`, `agent_scope.py`, `feedback_loop.py`, `bridge_handoff.py`, `candidate_check.py`, `development_bridge_approval.py`, `vultr_receipt_audit.py`, `test_vultr_receipt_audit.py`) matched GitHub HEAD. This is a sparse local assembly, not an exact full-tree checkout. Python tests from that assembly on 2026-12-15:
+
+```bash
+python3 -B -m unittest discover -s market-history/research/development_coordinator  # 92 OK
+python3 -B -m unittest discover -s market-history/research/development_bridge       # 11 OK
+PYTHONPATH=$PWD/market-history/research/development_coordinator python3 -B -m unittest discover -s MyDream2000/tests/verification # 23 OK
+```
+
+Total 126/126 locally, no model calls requested by these commands; no Vultr execution of latest HEAD, live implementer/reviewer, server worker installation, PR merge, production code or database change. Safe next server step: inspect only dedicated research checkout and private test cache, then provision a fresh unprivileged research-only checkout from a pinned PR SHA outside operational directories. Never reset or overwrite dirty operational checkouts.
+
+
 **Updated:** 2026-12-14 KST. **Scope:** historical user/assistant reports + GitHub source directly inspected this session. **Purpose:** future assistants and operators should start here rather than rediscovering architecture. This is a *living inventory*, not proof that historical tests still pass. All operational claims must be reconfirmed before production use.
 
 ## Private receipt audit preparation — 2026-12-14 KST
