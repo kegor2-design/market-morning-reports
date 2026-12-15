@@ -1,5 +1,20 @@
 # MyDream2000 / Market Morning Reports — Master Project State and Handoff
 
+## Vultr pinned 126-test regression passed — 2026-12-15 KST
+
+Operator ran an unprivileged, private owner-only bare Git cache `/home/kegor2/mydream-verify.0xNulVNC` after a full, unfiltered shallow fetch of exact code SHA `083292dc42f0e1b8f891fc9da03485bc1d7ff609`. The command checked `FETCH_HEAD` equality and existence of the pinned `test_bridge_recovery.py` blob, then piped the same commit's `MyDream2000/tests/verification/vultr_bridge_verify.py` to `python3 -I -B -S - "$sha"`. Operator-supplied terminal output:
+
+```text
+EVIDENCE 083292dc42f0-sm2kcni4
+coordinator 92 OK
+approval 11 OK
+verification 23 OK
+BRIDGE_REGRESSION_PASS 083292dc42f0e1b8f891fc9da03485bc1d7ff609 SYNTHETIC_PILOT_PASS REPLAY_DENIED MODEL_CALLS=0
+```
+
+**VULTR_SYNTHETIC_REGRESSION_PASS: 126/126 tests plus sandbox synthetic pilot and replay denial for this exact SHA**. This supersedes the earlier partial-fetch failure for the new private cache. The source is user-provided host terminal output; the private receipt and logs under `/home/kegor2/mydream-verify.0xNulVNC/083292dc42f0-sm2kcni4` have not been independently read or signed. The pilot does not run a paid implementer/reviewer, continuous development worker, live candidate PR, production DB or deployment. PR #18 remains draft/unmerged; later commits `5d6c83d7` and `591e5eea` were documentation-only and do not alter the tested code. The next bounded check is read-only audit of the private receipt with the pinned `vultr_receipt_audit.py`, followed by independently authenticated scope and a dedicated unprivileged development runner. Do not use the dirty operational checkouts.
+
+
 ## Vultr 126-test attempt blocked by partial Git fetch — 2026-12-15 KST
 
 Operator executed the pinned `083292dc42f0e1b8f891fc9da03485bc1d7ff609` verifier from private bare cache `/home/kegor2/mydream-verify.rWXzQJd8`; output `EVIDENCE 083292dc42f0-i7nnsl6j`, then `warning: lazy fetching disabled` and missing promisor blob `63638371068d5fd19ceedb1550b7a539e284903d` for `MyDream2000/tests/verification/test_bridge_recovery.py`. **No test suite executed, no PASS.** Root cause: the suggested operator command used `git fetch --filter=blob:none`, while the verifier deliberately sets `GIT_NO_LAZY_FETCH=1` before reading its 19 pinned source blobs; a bare partial fetch cannot satisfy that invariant. This was an error in the supplied command, not a failing Coordinator test. Keep the failed private cache/evidence as-is. Recovery: create a NEW private owner-only bare cache and fetch the same exact SHA without a blob filter; verify `git cat-file -e SHA:.../test_bridge_recovery.py` before running the pinned verifier. No production checkout, DB, cron, payment or model call involved. Latest server test state remains unverified pending full fetch and rerun.
