@@ -1,5 +1,10 @@
 # MyDream2000 / Market Morning Reports — Master Project State and Handoff
 
+## Scheduled environment attachment experiment — 2026-12-16 KST
+
+To test whether an automation created from this Work conversation gains the currently usable executor, the existing hourly task was paused, a same-schedule replacement was created, and its returned metadata inspected. New task `Automation_9b4da1f86e988191855b268705eb34cd` was `environment_selection: inherited`, `environments: null`, just like the original: creation here did **not** establish a connected execution computer. The replacement was immediately paused and renamed `중지됨: 연결 시험`; the original `6b1e5adae10c81919d3fbaa22b714e11` was restored active. No duplicate active hourly schedules, no scheduled executor connection and no server access resulted. A paused trial task remains because the Automations connector has no delete action; cleanup via UI requires separate review. Prompt-only and create-from-current-chat approaches do not solve the observed scheduled environment gap. Inspect actual next run before claiming improvement.
+
+
 ## Research continuation repaired at request boundary — 2026-12-16 KST
 
 Directly inspected private `kegor2-design/mydream2000-research-bridge` PROTOCOL.md, schema and both request/result directories: only two requests existed and both were completed. The resident read-only Worker heartbeat was healthy but reported `Jobs processed this cycle: 0`, because there was no fresh executable request. The parent Goal's two implemented handlers are CHART_RESEARCH_INVENTORY and PRICE_DATA_COVERAGE; it cannot invent a new task or run development from an Issue/comment. This establishes the immediate pause at the **request production boundary**, distinct from the blocked Development Coordinator grant and scheduled ChatGPT access uncertainty.
