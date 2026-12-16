@@ -1,5 +1,6 @@
 """Bounded implementation and independent review using the Phase 1.5 gates."""
 
+import hashlib
 import json
 import os
 import signal
@@ -19,6 +20,59 @@ MAX_CALLS = 6
 MAX_SECONDS = 1800
 MAX_RETRIES = 2
 CHECKPOINT = "feedback-loop.json"
+BRIDGE_GRANT = "development-bridge-grant.json"
+BRIDGE_LEASE = "bridge-lease.json"
+
+
+def bridge_worktree(state):
+    return (os.path.lexists(state / BRIDGE_LEASE)
+            or os.path.lexists(state.parent / BRIDGE_GRANT))
+
+
+def bridge_lease(run):
+    # Stored once, separately from the repeatedly rewritten checkpoint.
+    return {k: run[k] for k in ("run_id", "version", "worktree", "evidence", "issue_url",
+                                 "started_at", "deadline", "bridge")}
+
+
+def bridge_digest(grant):
+    encoded = json.dumps(grant, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def verify_bridge(state, run):
+    admin = state.parent
+    lease = scope.read_private_json(state / BRIDGE_LEASE)
+    if bridge_digest(lease) != bridge_digest(bridge_lease(run)):
+        raise Stop("permission", "Bridge lease changed")
+    grant = scope.read_private_json(admin / BRIDGE_GRANT)
+    expected = dict(version=1, issue=run["issue"], branch=run["branch"], base_sha=run["base"],
+                    allowed_files=run["allowed_files"], test_argv=run["test_argv"],
+                    max_seconds=run["bridge"]["max_seconds"], max_calls=run["max_calls"])
+    if (bridge_digest(expected) != run["bridge"]["grant_sha256"]
+            or bridge_digest(grant) != run["bridge"]["grant_sha256"]
+            or run["deadline"] != run["started_at"] + expected["max_seconds"]
+            or run["test_inputs"] or run["workflow_checks"] or run["approval_profile"] != "agent"):
+        raise Stop("permission", "Bridge grant changed")
+    calls = [call for a in run["attempts"] for call in a.get("calls", [])]
+    if (type(run["calls"]) is not int or not 0 <= run["calls"] <= run["max_calls"]
+            or len(calls) != run["calls"] or run["retries"] != len(run["attempts"]) - 1
+            or not 0 <= run["retries"] <= MAX_RETRIES):
+        raise Stop("permission", "Bridge budget mismatch")
+    for number in range(1, run["max_calls"] + 1):
+        slot = state / f"bridge-call-{number}.json"
+        if number <= len(calls):
+            expected_slot = {"run_id": run["run_id"], "call": calls[number - 1]}
+            if scope.read_private_json(slot) != expected_slot:
+                raise Stop("permission", "Bridge call record changed")
+        elif os.path.lexists(slot):
+            raise Stop("permission", "Bridge reservation ahead of checkpoint")
+    actual = c.verify_trusted_runtime(Path(run["worktree"]), run["base"],
+                                      [Path(scope.__file__), Path(c.__file__), Path(external_gate.__file__), Path(__file__)])
+    if actual != run["bridge"]["runtime"]:
+        raise Stop("permission", "Bridge runtime changed")
+
+
 TEST_ENV = ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LANG=C.UTF-8", "PYTHONDONTWRITEBYTECODE=1"]
 
 
@@ -108,6 +162,10 @@ def start(args):
 
 
 def validate(state, run):
+    if bridge_worktree(state) or "bridge" in run:
+        if "bridge" not in run:
+            raise Stop("permission", "Missing Bridge checkpoint binding")
+        verify_bridge(state, run)
     root = Path(run["worktree"])
     if Path.cwd() != root or root != c.directory("--show-toplevel"):
         raise Stop("permission", "Resume from the original worktree root.")
@@ -138,7 +196,12 @@ def reserve(state, run, role):
     if run["calls"] >= run["max_calls"]:
         raise Stop("budget", "Model call budget exhausted.")
     run["calls"] += 1
-    run["attempts"][-1].setdefault("calls", []).append(dict(role=role, number=run["calls"]))
+    call = dict(role=role, number=run["calls"])
+    run["attempts"][-1].setdefault("calls", []).append(call)
+    if "bridge" in run:
+        # Reserve before any role can start. A partial write blocks reuse.
+        c.write_record(state / f"bridge-call-{call['number']}.json",
+                       {"run_id": run["run_id"], "call": call}, exclusive=True)
     c.write_record(state / CHECKPOINT, run)
 
 
@@ -468,7 +531,7 @@ def run(args, state):
         data = start(args)
         c.write_record(path, data, exclusive=True)
     else:
-        data = load(path)
+        data = (scope.read_private_json(path) if bridge_worktree(state) else load(path))
     evidence = Path(data["evidence"])
     if Path.cwd() != Path(data["worktree"]):
         raise ValueError("Resume from the original worktree root.")
