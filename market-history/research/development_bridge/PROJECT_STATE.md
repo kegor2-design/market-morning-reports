@@ -1,5 +1,11 @@
 # MyDream2000 / Market Morning Reports — Master Project State and Handoff
 
+## Continuous research: collection provenance and partial-fill accounting — 2026-12-16 KST
+
+After e5d54636, independently audited the pinned KIS collector and realistic execution shadow source. Findings and a frozen diagnostic contract MD2K-EXEC-ACCOUNTING-001 v1 are in PIT_AND_EXECUTION_AUDIT_20261216.md. The source overwrites price/flow/credit/short versions, derives availability from date, and uses current/full-period symbol selection. Execution return can incorrectly apply a partial exit VWAP to all entry inventory. Local Python decimal synthetic counterexample passed three assertions: legacy +0.820254073%, actual marked inventory -0.3134686362%, 40 residual shares. Not a historical backtest. Strategy count newly verified 0; cumulative count/return/MDD/regime/future and paper reproducibility unmeasured. Next implement offline quantity-aware ledger and verify source archives; no server access, operational modifications or extra paid calls. Phase 5A PIT_UNVERIFIED, Phase 5B PROHIBITED.
+
+Hourly task 6b1e5adae10c81919d3fbaa22b714e11 updated successfully: continue multiple independent research tasks per execution, checkpoint each, recover minor failures and bypass only blocked branches, stop on real limits or necessary authorization. Next scheduled 13:45 KST per update receipt, future scheduled success unverified. Keep all safety gates and existing daily request cap.
+
 ## PIT historical context reference builder — 2026-12-16 KST
 
 Fetched exact operational builder and schema at production commit 1626920da2e99d8904767baedd48ad97114fef39 (builder blob fbc64a65e484b39c607af198ce190ea3e1096cfd, schema a916080cf6843c846eeab75d7f690baf61226189), read-only. All four input tables (price, investor, credit, short) have PRIMARY KEY (market_date,symbol), available_at and collected_at but no version identity in that schema. Existing builder uses price-only availability and date joins; it does not implement as-of version selection. This is source evidence, not a live database audit or proof that external versions do not exist.
