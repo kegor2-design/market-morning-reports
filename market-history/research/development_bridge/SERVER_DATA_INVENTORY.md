@@ -71,3 +71,7 @@ Current: PHYSICAL_INVENTORY_PENDING, DATABASE_CATALOG_PARTIAL, HISTORICAL_PIT_UN
 ## Host preflight evidence — 2026-12-17 01:14 KST
 
 User terminal: `ROOT_MISSING=/home/kegor2/MyDream2000_US`. Update this root to PATH_MISSING_AT_PREFLIGHT (not data loss; possible relocated files). The wrapper stopped before scan and DB query. Archive mount identity and env-file readability checks passed in the supplied command sequence, but no fresh capacity/coverage evidence or DB authentication result exists. Missing optional roots must be recorded and must not block other safe roots; archive wrong/unmounted must not be scanned as an ordinary root directory. Resolve US dataset location after independent domestic/DB inventory. Evidence branch unchanged at 96bc954212b66f2785c47f5eaf3787f61634ede8.
+
+## Current host evidence — 2026-12-17 KST
+
+First host metadata and scoped read-only database catalog succeeded. For actual measured results, use the private Bridge research/inventory-evidence branch SERVER_DATA_INVENTORY.md. This public file is historical/design context only. The archive scan is partial; US root unavailable; recurring collection not yet verified. Do not duplicate private server detail here.
