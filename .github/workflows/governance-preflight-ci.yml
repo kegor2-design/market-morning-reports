@@ -1,0 +1,41 @@
+name: MyDream2000 governance preflight regression
+
+on:
+  push:
+    branches:
+      - research/governance-preflight-integration-20261223
+  pull_request:
+    branches:
+      - research/development-bridge-adapter-20261214
+
+permissions:
+  contents: read
+
+jobs:
+  governance-regression:
+    name: Governance and coordinator regressions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout pinned PR commit
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile governance and entrypoints
+        run: |
+          python -m py_compile \
+            market-history/research/universal_agent/governance_gate.py \
+            market-history/research/universal_agent/supervisor_cli.py \
+            market-history/research/universal_agent/offline_worker.py
+      - name: Governance policy and evidence gate tests
+        run: python -m unittest discover -s MyDream2000/tests/verification -p 'test_governance_gate.py' -v
+      - name: Coordinator regression suite
+        if: always()
+        run: python -m unittest discover -s market-history/research/development_coordinator -p 'test_*.py' -v
+      - name: Universal Agent regression suite
+        if: always()
+        run: python -m unittest discover -s market-history/research/universal_agent/tests -p 'test_*.py' -v
