@@ -1,9 +1,6 @@
 name: MyDream2000 governance preflight regression
 
 on:
-  push:
-    branches:
-      - research/governance-preflight-integration-20261223
   pull_request:
     branches:
       - research/development-bridge-adapter-20261214
@@ -40,6 +37,11 @@ jobs:
       - name: Coordinator regression suite
         if: always()
         run: python -m unittest discover -s market-history/research/development_coordinator -p 'test_*.py' -v
+      - name: Universal Agent isolated smoke tests
+        run: |
+          python -m unittest discover -s market-history/research/universal_agent/tests -p 'test_engine.py' -v
+          python -m unittest discover -s market-history/research/universal_agent/tests -p 'test_supervisor.py' -v
+          python -m unittest discover -s market-history/research/universal_agent/tests -p 'test_offline_worker.py' -v
       - name: Universal Agent regression suite
         if: always()
         run: python -m unittest discover -s market-history/research/universal_agent/tests -p 'test_*.py' -v
