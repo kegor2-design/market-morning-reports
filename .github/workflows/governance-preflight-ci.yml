@@ -1,0 +1,54 @@
+name: MyDream2000 governance preflight regression
+
+on:
+  push:
+    branches:
+      - research/governance-preflight-integration-20261223
+
+permissions:
+  contents: read
+
+jobs:
+  governance-regression:
+    name: Governance and coordinator regressions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PYTHONPATH: market-history/research
+    steps:
+      - name: Checkout pinned PR commit
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # bwrap and scikit-learn are required by the existing Universal Agent suite.
+      # These dependencies are installed on the ephemeral CI runner only.
+      - name: Install isolated sandbox runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          bwrap --version
+      - name: Install regression-test dependencies
+        run: python -m pip install 'jsonschema>=4,<5' 'numpy>=1.26,<3' 'pandas>=2.2,<3' 'requests>=2.31,<3' 'scikit-learn>=1.4,<2'
+      - name: Compile governance and entrypoints
+        run: |
+          python -m py_compile \
+            market-history/research/universal_agent/governance_gate.py \
+            market-history/research/universal_agent/supervisor_cli.py \
+            market-history/research/universal_agent/offline_worker.py
+      - name: Governance policy and evidence gate tests
+        run: python -m unittest discover -s MyDream2000/tests/verification -p 'test_governance_gate.py' -v
+      - name: Coordinator regression suite
+        if: always()
+        run: python -m unittest discover -s market-history/research/development_coordinator -p 'test_*.py' -v
+      - name: Universal Agent isolated smoke tests
+        run: |
+          python -m unittest discover -s market-history/research/universal_agent/tests -p 'test_engine.py' -v
+          python -m unittest discover -s market-history/research/universal_agent/tests -p 'test_supervisor.py' -v
+          python -m unittest discover -s market-history/research/universal_agent/tests -p 'test_offline_worker.py' -v
+      - name: Universal Agent regression suite
+        if: always()
+        run: python -m unittest discover -s market-history/research/universal_agent/tests -p 'test_*.py' -v

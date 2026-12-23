@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from .supervisor import operate, register, resolve_project
+from .governance_gate import require_policy_from_environment
 
 
 def main() -> int:
@@ -25,6 +26,9 @@ def main() -> int:
     parser.add_argument('--resolution', choices=('retry', 'cancel', 'clear-stop'))
     args = parser.parse_args()
     try:
+        # Emergency stop and inspection remain available when policy mount fails.
+        policy_attestation = (require_policy_from_environment()
+                              if args.mode not in ('inspect', 'status', 'report', 'stop') else None)
         if args.mode == 'register':
             if not args.project or not args.registry:
                 raise ValueError('register requires --project and --registry')
@@ -52,6 +56,8 @@ def main() -> int:
             result = operate(args.mode, project, args.state_dir,
                              max_tasks=args.max_tasks, max_seconds=args.max_seconds,
                              task_id=args.task_id, resolution=args.resolution)
+        if policy_attestation is not None:
+            result['policy_attestation'] = policy_attestation
         print(json.dumps(result, ensure_ascii=False, sort_keys=True))
         return 0
     except (OSError, ValueError, RuntimeError, KeyError, json.JSONDecodeError) as exc:

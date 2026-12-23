@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .engine import locked_state, now, write_state
+from .governance_gate import require_policy_from_environment
 
 ALLOWED_ADAPTERS = {'regime190': 'regime190.offline_tasks',
                     'agent2_synthetic': 'universal_agent.agent2_synthetic',
@@ -512,6 +513,14 @@ def main() -> int:
     parser.add_argument('--max-tasks', type=int, default=3)
     parser.add_argument('--max-seconds', type=int, default=120)
     args = parser.parse_args()
+    # Do not block a safety stop or observation due to missing policy files.
+    policy_attestation = None
+    if args.mode not in ('stop', 'status'):
+        try:
+            policy_attestation = require_policy_from_environment()
+        except ValueError as exc:
+            print(json.dumps({'error': 'BLOCKED_POLICY', 'reason': str(exc)[:120]}, sort_keys=True))
+            return 2
     if args.mode == 'stop':
         args.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_state(args.state_dir / 'STOP', {'stop_requested': True})
@@ -537,6 +546,8 @@ def main() -> int:
         result = {'checkpoint_id': result['checkpoint_id'],
                   'next_task': (_eligible(result) or {}).get('task_id'),
                   'statuses': {key: value['status'] for key, value in result['tasks'].items()}}
+    if policy_attestation is not None:
+        result['policy_attestation'] = policy_attestation
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
     return 0
 
