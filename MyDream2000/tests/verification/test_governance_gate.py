@@ -173,8 +173,8 @@ class PolicyGateTests(unittest.TestCase):
     def test_worker_requires_evidence_even_when_policy_verified(self):
         state = self.root / "no-evidence-worker-state"
         with patch.dict(os.environ, {governance_gate.POLICY_ROOT_VARIABLE: str(self.root),
-                                      governance_gate.EVIDENCE_ROOT_VARIABLE: ""}), \\
-                patch.object(governance_gate, "verify_policy", return_value={"status": "POLICY_VERIFIED"}), \\
+                                      governance_gate.EVIDENCE_ROOT_VARIABLE: ""}), \
+                patch.object(governance_gate, "verify_policy", return_value={"status": "POLICY_VERIFIED"}), \
                 patch.object(sys, "argv", ["offline_worker", "run", "--state-dir", str(state),
                                            "--repo", str(self.root)]):
             with contextlib.redirect_stdout(io.StringIO()) as output:
@@ -186,8 +186,8 @@ class PolicyGateTests(unittest.TestCase):
     def test_supervisor_requires_evidence_even_when_policy_verified(self):
         state = self.root / "no-evidence-supervisor-state"
         with patch.dict(os.environ, {governance_gate.POLICY_ROOT_VARIABLE: str(self.root),
-                                      governance_gate.EVIDENCE_ROOT_VARIABLE: ""}), \\
-                patch.object(governance_gate, "verify_policy", return_value={"status": "POLICY_VERIFIED"}), \\
+                                      governance_gate.EVIDENCE_ROOT_VARIABLE: ""}), \
+                patch.object(governance_gate, "verify_policy", return_value={"status": "POLICY_VERIFIED"}), \
                 patch.object(sys, "argv", ["supervisor", "run-once", "--state-dir", str(state)]):
             with contextlib.redirect_stderr(io.StringIO()) as errors:
                 rc = supervisor_main()
@@ -198,8 +198,8 @@ class PolicyGateTests(unittest.TestCase):
     def test_runtime_attestation_does_not_grant_authorization(self):
         pins = self._make_evidence_fixture()
         with patch.dict(os.environ, {governance_gate.POLICY_ROOT_VARIABLE: str(self.root),
-                                      governance_gate.EVIDENCE_ROOT_VARIABLE: str(self.root)}), \\
-                patch.object(governance_gate, "verify_policy", return_value={"status": "POLICY_VERIFIED"}), \\
+                                      governance_gate.EVIDENCE_ROOT_VARIABLE: str(self.root)}), \
+                patch.object(governance_gate, "verify_policy", return_value={"status": "POLICY_VERIFIED"}), \
                 patch.object(governance_gate, "EVIDENCE_BLOBS", pins):
             result = governance_gate.require_policy_from_environment()
         self.assertTrue(result["prior_evidence"]["evidence_loaded"])
